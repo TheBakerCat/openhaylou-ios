@@ -220,8 +220,8 @@ public final class CPhonCoreClient: OpenHaylouCoreClient, @unchecked Sendable {
     private var simTransportPtr: OpaquePointer?
     private var customTransportPtr: OpaquePointer?
     private var retainedPlatformBox: Unmanaged<PlatformTransportBox>?
-    private var phonModelId: UInt16 = UInt16(PHON_MODEL_S40.rawValue)
-    private var phonDeviceName: String = "Phon-S40"
+    private var phonModelId: UInt16 = UInt16(PHON_MODEL_UNKNOWN.rawValue)
+    private var phonDeviceName: String = "Phon Device"
     private var phonCachedCaps: [String: PhonCapabilitiesInfo] = [:]
     private var phonActiveCaps: PhonCapabilitiesInfo?
     private var phonLastCues: PhonCueSettings = PhonCueSettings()
@@ -272,6 +272,9 @@ public final class CPhonCoreClient: OpenHaylouCoreClient, @unchecked Sendable {
     }
 
     public func resolveModel(pid: UInt16) -> (name: String, formFactor: DeviceFormFactor, capabilities: DeviceCapabilities) {
+        guard pid != 0 else {
+            return ("Phon Device", .headset, .s40Default)
+        }
         var profile = phon_device_profile_t()
         var rc = phon_registry_find_by_pid(pid, &profile)
         if rc != Int32(PHON_OK.rawValue) {
@@ -530,8 +533,9 @@ public final class CPhonCoreClient: OpenHaylouCoreClient, @unchecked Sendable {
                 self.retainedPlatformBox = retained
                 self.customTransportPtr = cTransport
                 self.phonClientPtr = ofClient
+                let trimmedName = deviceName.trimmingCharacters(in: .whitespacesAndNewlines)
                 self.phonModelId = modelId
-                self.phonDeviceName = deviceName.isEmpty ? "Phon-S40" : deviceName
+                self.phonDeviceName = trimmedName.isEmpty ? "Phon Device" : trimmedName
                 self.phonLastBands = Array(repeating: 0, count: 10)
             }
 
@@ -1759,11 +1763,19 @@ public final class CPhonCoreClient: OpenHaylouCoreClient, @unchecked Sendable {
         )
 
         var profile = phon_device_profile_t()
-        let resolvedModelId = capsOpt?.modelId ?? modelId
-        let hasProfile = phon_registry_find_by_model(resolvedModelId, &profile) == Int32(PHON_OK.rawValue)
+        let resolvedModelId: UInt16 = {
+            if let caps = capsOpt, !caps.synthesizedFallback {
+                return caps.modelId
+            }
+            return modelId
+        }()
+        let unknownModelId = UInt16(PHON_MODEL_UNKNOWN.rawValue)
+        let isKnownHaylouModel = resolvedModelId != 0 && resolvedModelId != unknownModelId
+        let hasProfile = isKnownHaylouModel
+            && phon_registry_find_by_model(resolvedModelId, &profile) == Int32(PHON_OK.rawValue)
         let profileDisplayName = hasProfile ? Self.stringFromCTuple(profile.display_name) : ""
         let profileModelCode = hasProfile ? Self.stringFromCTuple(profile.project_name) : ""
-        let resolvedPid: UInt16 = (hasProfile && profile.pid != 0) ? profile.pid : 0x0022
+        let resolvedPid: UInt16 = (hasProfile && profile.pid != 0) ? profile.pid : 0
         let resolvedFormFactor: DeviceFormFactor = hasProfile ? Self.mapProfileFormFactor(profile) : .headset
 
         let resolvedModelName: String
@@ -1771,8 +1783,10 @@ public final class CPhonCoreClient: OpenHaylouCoreClient, @unchecked Sendable {
             resolvedModelName = bi.modelName
         } else if !profileDisplayName.isEmpty {
             resolvedModelName = profileDisplayName
+        } else if !devName.isEmpty, devName != "Phon Device" {
+            resolvedModelName = devName
         } else {
-            resolvedModelName = "Haylou Audio"
+            resolvedModelName = "Phon Device"
         }
 
         let resolvedBank: Int = (st.active_bank == 1 || st.active_bank == 2)
@@ -1973,6 +1987,8 @@ public final class CPhonCoreClient: OpenHaylouCoreClient, @unchecked Sendable {
             phonFitMaxBoostDbX10 = 40
             phonLastWearDetection = true
             phonBuildInfo = nil
+            phonModelId = UInt16(PHON_MODEL_UNKNOWN.rawValue)
+            phonDeviceName = "Phon Device"
             return current
         }
 

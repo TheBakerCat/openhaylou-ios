@@ -739,7 +739,7 @@ public final class OpenHaylouDeviceStore {
                 formFactor: .headset,
                 transportKind: .simulatedS40,
                 firmwareFlavor: .phon,
-                phonBeacon: PhonBeaconMetadata(hasServiceUuid: true, hasManufacturerBeacon: true),
+                phonBeacon: PhonBeaconMetadata(modelId: 18, hasServiceUuid: true, hasManufacturerBeacon: true),
                 rssi: -40
             )
             applySnapshot(snapshot)
@@ -857,7 +857,7 @@ public final class OpenHaylouDeviceStore {
                 if device.firmwareFlavor == .phon {
                     snapshot = try await coreClient.attachPhonTransport(
                         bleTransport,
-                        modelId: device.modelId ?? 18,
+                        modelId: device.modelId ?? 0xFFFF,
                         deviceName: device.name
                     )
                 } else {
@@ -2502,6 +2502,27 @@ public final class OpenHaylouDeviceStore {
         return !releaseUpdater.isUpdateSkipped(summary)
     }
 
+    public var connectedPhonBoardSlug: String? {
+        guard firmwareFlavor == .phon, connectionState == .connected else { return nil }
+        let modelId: UInt16?
+        if let caps = phonCapabilities, !caps.synthesizedFallback {
+            modelId = caps.modelId
+        } else {
+            modelId = activeDevice?.modelId
+        }
+        let modelName: String?
+        if let biName = phonBuildInfo?.modelName, !biName.isEmpty {
+            modelName = biName
+        } else if !identity.modelDisplayName.isEmpty, identity.modelDisplayName != "Phon Device" {
+            modelName = identity.modelDisplayName
+        } else if let devName = activeDevice?.name, !devName.isEmpty, devName != "Phon Device" {
+            modelName = devName
+        } else {
+            modelName = nil
+        }
+        return GitHubReleaseUpdater.resolvePhonOtaBoardSlug(modelId: modelId, modelName: modelName)
+    }
+
     public func checkForUpdates(manual: Bool = false) async {
         if isCheckingUpdates { return }
         if !manual && !releaseUpdater.shouldRunAutomaticCheck() {
@@ -2509,12 +2530,14 @@ public final class OpenHaylouDeviceStore {
         }
         isCheckingUpdates = true
         defer { isCheckingUpdates = false }
-        let currentAppVersion = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "0.1.0"
+        let currentAppVersion = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "0.1.1"
         let isPhon = firmwareFlavor == .phon && connectionState == .connected
+        let boardSlug = connectedPhonBoardSlug
         do {
             let summary = try await releaseUpdater.checkForUpdates(
                 currentAppVersion: currentAppVersion,
                 isPhonConnected: isPhon,
+                boardSlug: boardSlug,
                 currentFirmwareBuildInfo: isPhon ? phonBuildInfo : nil,
                 currentFirmwareVersionString: isPhon ? identity.firmwareVersion : nil,
                 manual: manual
@@ -2557,7 +2580,10 @@ public final class OpenHaylouDeviceStore {
         isDownloadingFirmwareUpdate = true
         defer { isDownloadingFirmwareUpdate = false }
         do {
-            let verified = try await releaseUpdater.downloadAndVerifyFirmware(from: fwRelease)
+            let verified = try await releaseUpdater.downloadAndVerifyFirmware(
+                from: fwRelease,
+                boardSlug: connectedPhonBoardSlug
+            )
             inspectUfwData(verified.data, fileName: verified.fileName)
             guard ufwReport?.isValid == true else {
                 lastBannerMessage = ufwReport?.summaryMessage ?? "Downloaded firmware failed package validation."

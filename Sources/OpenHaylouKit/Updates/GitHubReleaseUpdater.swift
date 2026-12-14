@@ -162,8 +162,16 @@ public struct GitHubReleaseInfo: Sendable, Equatable, Codable {
         SemanticVersion(parsing: tagName)
     }
 
-    public var firmwareAsset: GitHubReleaseAsset? {
-        assets.first { $0.name.lowercased().hasSuffix(".phonota") }
+    public func firmwareAsset(forBoardSlug boardSlug: String?) -> GitHubReleaseAsset? {
+        guard let slug = boardSlug?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+              !slug.isEmpty else {
+            return nil
+        }
+        let prefix = "phon-\(slug)-"
+        return assets.first {
+            let lower = $0.name.lowercased()
+            return lower.hasPrefix(prefix) && lower.hasSuffix(".phonota")
+        }
     }
 
     public var sha256SumsAsset: GitHubReleaseAsset? {
@@ -174,6 +182,7 @@ public struct GitHubReleaseInfo: Sendable, Equatable, Codable {
 public struct AvailableUpdatesSummary: Sendable, Equatable {
     public let appRelease: GitHubReleaseInfo?
     public let firmwareRelease: GitHubReleaseInfo?
+    public let firmwareBoardSlug: String?
     public let currentAppVersion: String
     public let currentFirmwareVersion: String?
     public let checkedAt: Date
@@ -189,12 +198,14 @@ public struct AvailableUpdatesSummary: Sendable, Equatable {
     public init(
         appRelease: GitHubReleaseInfo? = nil,
         firmwareRelease: GitHubReleaseInfo? = nil,
+        firmwareBoardSlug: String? = nil,
         currentAppVersion: String,
         currentFirmwareVersion: String? = nil,
         checkedAt: Date = Date()
     ) {
         self.appRelease = appRelease
         self.firmwareRelease = firmwareRelease
+        self.firmwareBoardSlug = firmwareBoardSlug
         self.currentAppVersion = currentAppVersion
         self.currentFirmwareVersion = currentFirmwareVersion
         self.checkedAt = checkedAt
@@ -227,9 +238,39 @@ public enum GitHubUpdaterError: LocalizedError, Sendable, Equatable {
     }
 }
 
+/// Resolves the `phon-fw` release asset board slug for a connected Phon device, returning `nil` for unknown or stock devices.
+public func resolvePhonOtaBoardSlug(modelId: UInt16? = nil, modelName: String? = nil) -> String? {
+    GitHubReleaseUpdater.resolvePhonOtaBoardSlug(modelId: modelId, modelName: modelName)
+}
+
 /// Checks GitHub Releases for `openhaylou-ios` and `phon-fw`, enforcing strict `SHA256SUMS.txt` verification
 /// before any `.phonota` package is accepted for BLE OTA.
 public final class GitHubReleaseUpdater: @unchecked Sendable {
+    public static func resolvePhonOtaBoardSlug(modelId: UInt16? = nil, modelName: String? = nil) -> String? {
+        if let rawName = modelName?.trimmingCharacters(in: .whitespacesAndNewlines), !rawName.isEmpty {
+            let normalized = rawName
+                .lowercased()
+                .split { $0.isWhitespace || $0 == "-" || $0 == "_" }
+                .joined(separator: "-")
+            if normalized == "generic-br28"
+                || normalized == "phon-generic-br28"
+                || normalized == "phon-br28"
+                || normalized == "phon-br28-le" {
+                return "generic-br28"
+            }
+            if normalized == "s40"
+                || normalized == "haylou-s40"
+                || normalized == "phon-s40"
+                || normalized == "phon-s40-le"
+                || normalized == "s40-anc" {
+                return "s40"
+            }
+        }
+        if modelId == 18 {
+            return "s40"
+        }
+        return nil
+    }
     public static let firmwareLatestReleaseURL = URL(string: "https://api.github.com/repos/TheBakerCat/phon-fw/releases/latest")!
     public static let appLatestReleaseURL = URL(string: "https://api.github.com/repos/TheBakerCat/openhaylou-ios/releases/latest")!
 
@@ -324,6 +365,7 @@ public final class GitHubReleaseUpdater: @unchecked Sendable {
     public func checkForUpdates(
         currentAppVersion: String,
         isPhonConnected: Bool,
+        boardSlug: String? = nil,
         currentFirmwareBuildInfo: PhonBuildInfo?,
         currentFirmwareVersionString: String?,
         manual: Bool,
@@ -334,8 +376,11 @@ public final class GitHubReleaseUpdater: @unchecked Sendable {
         }
         lock.withLock { hasCheckedThisLaunch = true }
 
+        let normalizedSlug = boardSlug?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let effectiveBoardSlug = (normalizedSlug?.isEmpty == false) ? normalizedSlug : nil
+
         async let appReleaseTask = fetchLatestReleaseIfPresent(from: Self.appLatestReleaseURL)
-        async let fwReleaseTask: GitHubReleaseInfo? = isPhonConnected
+        async let fwReleaseTask: GitHubReleaseInfo? = (isPhonConnected && effectiveBoardSlug != nil)
             ? fetchLatestReleaseIfPresent(from: Self.firmwareLatestReleaseURL)
             : nil
 
@@ -355,10 +400,11 @@ public final class GitHubReleaseUpdater: @unchecked Sendable {
 
         let eligibleFw: GitHubReleaseInfo?
         if isPhonConnected,
+           let effectiveBoardSlug,
            let latestFw,
            !latestFw.draft,
            !latestFw.prerelease,
-           latestFw.firmwareAsset != nil,
+           latestFw.firmwareAsset(forBoardSlug: effectiveBoardSlug) != nil,
            latestFw.sha256SumsAsset != nil,
            Self.isFirmwareRelease(
                latestFw,
@@ -380,16 +426,20 @@ public final class GitHubReleaseUpdater: @unchecked Sendable {
         return AvailableUpdatesSummary(
             appRelease: eligibleApp,
             firmwareRelease: eligibleFw,
+            firmwareBoardSlug: eligibleFw != nil ? effectiveBoardSlug : nil,
             currentAppVersion: currentAppVersion,
             currentFirmwareVersion: fwLabel,
             checkedAt: now
         )
     }
 
-    /// Downloads both `SHA256SUMS.txt` and the `.phonota` asset, verifying `SHA256.hash(data:)`
+    /// Downloads both `SHA256SUMS.txt` and the board-matched `.phonota` asset, verifying `SHA256.hash(data:)`
     /// strictly before returning the firmware bytes for BLE OTA.
-    public func downloadAndVerifyFirmware(from release: GitHubReleaseInfo) async throws -> (fileName: String, data: Data, sha256Hex: String) {
-        guard let fwAsset = release.firmwareAsset else {
+    public func downloadAndVerifyFirmware(
+        from release: GitHubReleaseInfo,
+        boardSlug: String?
+    ) async throws -> (fileName: String, data: Data, sha256Hex: String) {
+        guard let fwAsset = release.firmwareAsset(forBoardSlug: boardSlug) else {
             throw GitHubUpdaterError.missingFirmwareAsset
         }
         guard let sumsAsset = release.sha256SumsAsset else {

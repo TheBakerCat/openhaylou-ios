@@ -93,17 +93,33 @@ public enum BleAdvertisementParser: Sendable {
         }
         guard rc == Int32(PHON_OK.rawValue) else { return nil }
 
+        let unknownModelId = UInt16(PHON_MODEL_UNKNOWN.rawValue)
+        let s40ModelId = UInt16(PHON_MODEL_S40.rawValue)
+        let effectiveModelId: UInt16
+        if cInfo.has_manufacturer_beacon {
+            if cInfo.model_id == 0x0040 || cInfo.model_id == s40ModelId {
+                effectiveModelId = s40ModelId
+            } else if cInfo.model_id == 0 {
+                effectiveModelId = isExplicitS40LocalName(localName) ? s40ModelId : unknownModelId
+            } else {
+                effectiveModelId = cInfo.model_id
+            }
+        } else {
+            effectiveModelId = isExplicitS40LocalName(localName) ? s40ModelId : unknownModelId
+        }
+
         var profile = phon_device_profile_t()
         let resolvedPid: UInt8
-        if phon_registry_find_by_model(cInfo.model_id, &profile) == Int32(PHON_OK.rawValue) {
+        if effectiveModelId != unknownModelId,
+           phon_registry_find_by_model(effectiveModelId, &profile) == Int32(PHON_OK.rawValue) {
             resolvedPid = UInt8(truncatingIfNeeded: profile.pid)
         } else {
-            resolvedPid = UInt8(HaylouTransportConstants.s40ProductId)
+            resolvedPid = 0
         }
 
         let beacon = PhonBeaconMetadata(
             beaconVersion: cInfo.beacon_version,
-            modelId: cInfo.model_id,
+            modelId: effectiveModelId,
             protoVersion: cInfo.proto_version,
             flags: cInfo.beacon_flags,
             batteryPercent: cInfo.battery_percent >= 0 ? Int(cInfo.battery_percent) : nil,
@@ -113,7 +129,7 @@ public enum BleAdvertisementParser: Sendable {
         )
         return ParsedHaylouAdvertisement(
             companyId: UInt16(PHON_BEACON_MFG_ID),
-            matchedModelId: cInfo.model_id,
+            matchedModelId: effectiveModelId,
             productId: resolvedPid,
             firmwareFlavor: .phon,
             phonBeacon: beacon,
@@ -164,6 +180,22 @@ public enum BleAdvertisementParser: Sendable {
             productId: parsedPid,
             redactedAddress: PiiRedactor.redactedMac
         )
+    }
+
+    private static func isExplicitS40LocalName(_ localName: String?) -> Bool {
+        guard let trimmed = localName?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !trimmed.isEmpty,
+              !isLeAudioMediaEndpointName(trimmed) else {
+            return false
+        }
+        let normalized = trimmed
+            .lowercased()
+            .split { $0.isWhitespace || $0 == "-" || $0 == "_" }
+            .joined(separator: "-")
+        return normalized == "s40"
+            || normalized == "phon-s40"
+            || normalized == "haylou-s40"
+            || normalized == "s40-anc"
     }
 
     public static func isLeAudioMediaEndpointName(_ localName: String?) -> Bool {

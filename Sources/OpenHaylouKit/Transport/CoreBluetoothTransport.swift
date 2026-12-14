@@ -434,18 +434,39 @@ public final class CoreBluetoothTransport: NSObject, OpenHaylouPlatformTransport
         for peripheral in connected {
             let id = peripheral.identifier.uuidString
             peripheralsById[id] = peripheral
-            let resolved = modelResolver(HaylouTransportConstants.s40ProductId)
-            let name = (peripheral.name?.isEmpty == false) ? peripheral.name! : "Phon-S40"
+            let parsed = BleAdvertisementParser.parsePhon(
+                manufacturerPayload0x464F: [],
+                hasPhonServiceUuid: true,
+                localName: peripheral.name
+            )
+            let trimmedName = peripheral.name?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let name = (trimmedName?.isEmpty == false) ? trimmedName! : "Phon Device"
+            let parsedPid = parsed?.productId ?? 0
+            let modelId = parsed?.matchedModelId ?? UInt16(PHON_MODEL_UNKNOWN.rawValue)
+            let resolvedName: String
+            let resolvedFormFactor: DeviceFormFactor
+            if parsedPid != 0 {
+                let resolved = modelResolver(parsedPid)
+                resolvedName = resolved.name
+                resolvedFormFactor = resolved.formFactor
+            } else {
+                resolvedName = name
+                resolvedFormFactor = .headset
+            }
             discoveredById[id] = DiscoveredHaylouDevice(
                 id: id,
                 name: name,
-                pid: UInt16(HaylouTransportConstants.s40ProductId),
-                modelId: UInt16(PHON_MODEL_S40.rawValue),
-                modelName: resolved.name,
-                formFactor: resolved.formFactor,
+                pid: UInt16(parsedPid),
+                modelId: modelId,
+                modelName: resolvedName,
+                formFactor: resolvedFormFactor,
                 transportKind: .coreBluetooth,
                 firmwareFlavor: .phon,
-                phonBeacon: PhonBeaconMetadata(hasServiceUuid: true, hasManufacturerBeacon: false),
+                phonBeacon: parsed?.phonBeacon ?? PhonBeaconMetadata(
+                    modelId: modelId,
+                    hasServiceUuid: true,
+                    hasManufacturerBeacon: false
+                ),
                 rssi: -40,
                 redactedAddress: PiiRedactor.redactedMac
             )
@@ -532,18 +553,31 @@ extension CoreBluetoothTransport: CBCentralManagerDelegate, CBPeripheralDelegate
         let rssiValue = RSSI.intValue
         guard rssiValue != 127 else { return } // 127 = CoreBluetooth RSSI unavailable sentinel
 
-        let resolved = modelResolver(parsed.productId)
         let id = peripheral.identifier.uuidString
         peripheralsById[id] = peripheral
-        let displayName = (localName?.isEmpty == false) ? localName! : resolved.name
+        let trimmedLocal = localName?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let displayName: String
+        let modelName: String
+        let formFactor: DeviceFormFactor
+        if parsed.firmwareFlavor == .phon, parsed.productId == 0 {
+            let fallbackName = (trimmedLocal?.isEmpty == false) ? trimmedLocal! : "Phon Device"
+            displayName = fallbackName
+            modelName = fallbackName
+            formFactor = .headset
+        } else {
+            let resolved = modelResolver(parsed.productId)
+            displayName = (trimmedLocal?.isEmpty == false) ? trimmedLocal! : resolved.name
+            modelName = resolved.name
+            formFactor = resolved.formFactor
+        }
 
         discoveredById[id] = DiscoveredHaylouDevice(
             id: id,
             name: displayName,
             pid: UInt16(parsed.productId),
             modelId: parsed.matchedModelId,
-            modelName: resolved.name,
-            formFactor: resolved.formFactor,
+            modelName: modelName,
+            formFactor: formFactor,
             transportKind: .coreBluetooth,
             firmwareFlavor: parsed.firmwareFlavor,
             phonBeacon: parsed.phonBeacon,

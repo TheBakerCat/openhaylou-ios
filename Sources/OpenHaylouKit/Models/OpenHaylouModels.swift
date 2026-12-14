@@ -145,7 +145,7 @@ public struct PhonBeaconMetadata: Sendable, Equatable {
 
     public init(
         beaconVersion: UInt8 = 1,
-        modelId: UInt16 = 18,
+        modelId: UInt16 = 0xFFFF,
         protoVersion: UInt8 = 1,
         flags: UInt8 = 0x01,
         batteryPercent: Int? = nil,
@@ -305,7 +305,7 @@ public struct PhonCapabilitiesInfo: Sendable, Equatable {
     public let synthesizedFallback: Bool
 
     public init(
-        modelId: UInt16 = 18,
+        modelId: UInt16 = 0xFFFF,
         hwRev: UInt8 = 1,
         maxPeqBands: Int = 64,
         factoryPeqBands: Int = 10,
@@ -891,10 +891,10 @@ public struct DeviceIdentity: Sendable, Equatable {
     public var redactedAddress: String
 
     public init(
-        bluetoothName: String = "Haylou S40",
-        modelDisplayName: String = "Haylou S40",
-        modelCode: String = "S40",
-        pid: UInt16 = 0x0022,
+        bluetoothName: String = "Phon Device",
+        modelDisplayName: String = "Phon Device",
+        modelCode: String = "Phon",
+        pid: UInt16 = 0,
         formFactor: DeviceFormFactor = .headset,
         hardwareVersion: String = "1.0",
         firmwareVersion: String = "Unknown",

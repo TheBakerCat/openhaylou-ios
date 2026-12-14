@@ -613,6 +613,67 @@ struct OpenHaylouKitTests {
         #expect(parsedCompat != nil)
         #expect(parsedCompat?.firmwareFlavor == FirmwareFlavor.phon)
         #expect(parsedCompat?.matchedModelId == UInt16(PHON_MODEL_S40.rawValue))
+
+        // 3. Generic Phon service UUID without S40 name must not hardcode S40
+        let parsedBr28SvcOnly = BleAdvertisementParser.parse(
+            manufacturerData: nil,
+            serviceUUIDStrings: [HaylouTransportConstants.phonServiceUUID],
+            localName: "Phon-BR28"
+        )
+        #expect(parsedBr28SvcOnly != nil)
+        #expect(parsedBr28SvcOnly?.firmwareFlavor == FirmwareFlavor.phon)
+        #expect(parsedBr28SvcOnly?.matchedModelId == UInt16(PHON_MODEL_UNKNOWN.rawValue))
+        #expect(parsedBr28SvcOnly?.productId == 0)
+
+        let parsedUnnamedPhon = BleAdvertisementParser.parse(
+            manufacturerData: nil,
+            serviceUUIDStrings: [HaylouTransportConstants.phonServiceUUID],
+            localName: nil
+        )
+        #expect(parsedUnnamedPhon != nil)
+        #expect(parsedUnnamedPhon?.firmwareFlavor == FirmwareFlavor.phon)
+        #expect(parsedUnnamedPhon?.matchedModelId == UInt16(PHON_MODEL_UNKNOWN.rawValue))
+        #expect(parsedUnnamedPhon?.productId == 0)
+
+        // 4. 0x464F beacon with model_id=0 (PHON_MODEL_ID_GENERIC) must not match S35 or S40
+        let genericOfPayload: [UInt8] = [
+            0x4F, 0x46,
+            0x01,
+            0x00, 0x00, // model_id = 0 (PHON_MODEL_ID_GENERIC)
+            0x01,
+            0x01,
+            82,
+            0x00, 0x00,
+            0x00
+        ]
+        let parsedGenericBeacon = BleAdvertisementParser.parse(
+            manufacturerData: Data(genericOfPayload),
+            serviceUUIDStrings: [HaylouTransportConstants.phonServiceUUID],
+            localName: "Phon-BR28"
+        )
+        #expect(parsedGenericBeacon != nil)
+        #expect(parsedGenericBeacon?.firmwareFlavor == FirmwareFlavor.phon)
+        #expect(parsedGenericBeacon?.matchedModelId == UInt16(PHON_MODEL_UNKNOWN.rawValue))
+        #expect(parsedGenericBeacon?.productId == 0)
+
+        // 5. 0x464F beacon with model_id=0x0040 (PHON_BEACON_MODEL_S40) normalizes to S40
+        let s40WireBeacon: [UInt8] = [
+            0x4F, 0x46,
+            0x01,
+            0x40, 0x00, // 0x0040 LE = PHON_BEACON_MODEL_S40
+            0x01,
+            0x01,
+            90,
+            0x00, 0x00,
+            0x00
+        ]
+        let parsedS40Wire = BleAdvertisementParser.parse(
+            manufacturerData: Data(s40WireBeacon),
+            serviceUUIDStrings: [HaylouTransportConstants.phonServiceUUID],
+            localName: "Custom S40"
+        )
+        #expect(parsedS40Wire?.matchedModelId == UInt16(PHON_MODEL_S40.rawValue))
+        #expect(parsedS40Wire?.productId == UInt8(HaylouTransportConstants.s40ProductId))
     }
 
     @Test("Simulated Phon GATT session negotiates capabilities, audio mode, cues, Auracast, and .phonota OTA")
@@ -1877,8 +1938,9 @@ struct OpenHaylouKitTests {
         let updater = GitHubReleaseUpdater(session: session, userDefaults: defaults)
         updater.checkInterval = .off
         let offResult = try await updater.checkForUpdates(
-            currentAppVersion: "0.1.0",
+            currentAppVersion: "0.1.1",
             isPhonConnected: true,
+            boardSlug: "s40",
             currentFirmwareBuildInfo: PhonBuildInfo(major: 0, minor: 2, patch: 0, isRelease: true, versionString: "0.2.0"),
             currentFirmwareVersionString: "v0.2.0",
             manual: false
@@ -1888,8 +1950,9 @@ struct OpenHaylouKitTests {
 
         updater.checkInterval = .manualOnly
         let manualOnlyAutoResult = try await updater.checkForUpdates(
-            currentAppVersion: "0.1.0",
+            currentAppVersion: "0.1.1",
             isPhonConnected: true,
+            boardSlug: "s40",
             currentFirmwareBuildInfo: PhonBuildInfo(major: 0, minor: 2, patch: 0, isRelease: true, versionString: "0.2.0"),
             currentFirmwareVersionString: "v0.2.0",
             manual: false
@@ -1899,18 +1962,20 @@ struct OpenHaylouKitTests {
 
         // Manual check discovers both app + firmware updates
         let summary = try #require(try await updater.checkForUpdates(
-            currentAppVersion: "0.1.0",
+            currentAppVersion: "0.1.1",
             isPhonConnected: true,
+            boardSlug: "s40",
             currentFirmwareBuildInfo: PhonBuildInfo(major: 0, minor: 2, patch: 0, isRelease: true, versionString: "0.2.0"),
             currentFirmwareVersionString: "v0.2.0",
             manual: true
         ))
         #expect(summary.appRelease?.tagName == "v0.2.0")
         #expect(summary.firmwareRelease?.tagName == "v0.3.0")
+        #expect(summary.firmwareBoardSlug == "s40")
 
         // Valid SHA-256 passes
         let fwRelease = try #require(summary.firmwareRelease)
-        let verified = try await updater.downloadAndVerifyFirmware(from: fwRelease)
+        let verified = try await updater.downloadAndVerifyFirmware(from: fwRelease, boardSlug: "s40")
         #expect(verified.data == firmwarePayload)
         #expect(verified.sha256Hex == validSha)
 
@@ -1918,7 +1983,7 @@ struct OpenHaylouKitTests {
         currentSums = "\(String(repeating: "0", count: 64))  phon-s40-v0.3.0.phonota\n"
         var threwMismatch = false
         do {
-            _ = try await updater.downloadAndVerifyFirmware(from: fwRelease)
+            _ = try await updater.downloadAndVerifyFirmware(from: fwRelease, boardSlug: "s40")
         } catch GitHubUpdaterError.checksumMismatch {
             threwMismatch = true
         }
@@ -1930,15 +1995,165 @@ struct OpenHaylouKitTests {
             name: "Phon v0.3.0",
             body: "",
             htmlURL: URL(string: "https://github.com/TheBakerCat/phon-fw/releases/tag/v0.3.0")!,
-            assets: [try #require(fwRelease.firmwareAsset)]
+            assets: [try #require(fwRelease.firmwareAsset(forBoardSlug: "s40"))]
         )
         var threwMissingSums = false
         do {
-            _ = try await updater.downloadAndVerifyFirmware(from: releaseWithoutSums)
+            _ = try await updater.downloadAndVerifyFirmware(from: releaseWithoutSums, boardSlug: "s40")
         } catch GitHubUpdaterError.missingSha256Sums {
             threwMissingSums = true
         }
         #expect(threwMissingSums == true)
+    }
+
+    @Test("Board slug resolution and multi-board GitHub OTA asset selection + mismatch rejection")
+    func boardSlugResolutionAndMultiBoardOtaSelection() async throws {
+        // 1. resolvePhonOtaBoardSlug mapping
+        #expect(resolvePhonOtaBoardSlug(modelId: UInt16(PHON_MODEL_S40.rawValue), modelName: nil) == "s40")
+        #expect(resolvePhonOtaBoardSlug(modelId: nil, modelName: "S40") == "s40")
+        #expect(resolvePhonOtaBoardSlug(modelId: nil, modelName: "Haylou S40") == "s40")
+        #expect(resolvePhonOtaBoardSlug(modelId: nil, modelName: "Phon-S40") == "s40")
+        #expect(resolvePhonOtaBoardSlug(modelId: 0, modelName: "generic_br28") == "generic-br28")
+        #expect(resolvePhonOtaBoardSlug(modelId: 0, modelName: "Phon Generic BR28") == "generic-br28")
+        #expect(resolvePhonOtaBoardSlug(modelId: nil, modelName: "Phon-BR28") == "generic-br28")
+        #expect(resolvePhonOtaBoardSlug(modelId: 0xFFFF, modelName: "Phon Device") == nil)
+        #expect(resolvePhonOtaBoardSlug(modelId: 0, modelName: nil) == nil)
+        #expect(resolvePhonOtaBoardSlug(modelId: 0, modelName: "Haylou S35 ANC") == nil)
+        #expect(resolvePhonOtaBoardSlug(modelId: UInt16(PHON_MODEL_FLOWBUDS_N55.rawValue), modelName: "Haylou Flowbuds N55") == nil)
+
+        // 2. Multi-board release asset selection & mismatch rejection
+        final class MultiBoardURLProtocol: URLProtocol, @unchecked Sendable {
+            nonisolated(unsafe) static var handler: ((URLRequest) throws -> (HTTPURLResponse, Data))?
+            override class func canInit(with request: URLRequest) -> Bool { true }
+            override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+            override func startLoading() {
+                guard let handler = Self.handler else {
+                    client?.urlProtocol(self, didFailWithError: URLError(.badURL))
+                    return
+                }
+                do {
+                    let (rsp, data) = try handler(request)
+                    client?.urlProtocol(self, didReceive: rsp, cacheStoragePolicy: .notAllowed)
+                    client?.urlProtocol(self, didLoad: data)
+                    client?.urlProtocolDidFinishLoading(self)
+                } catch {
+                    client?.urlProtocol(self, didFailWithError: error)
+                }
+            }
+            override func stopLoading() {}
+        }
+
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.protocolClasses = [MultiBoardURLProtocol.self]
+        let session = URLSession(configuration: cfg)
+
+        let suiteName = "phon_multiboard_test_\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let s40Bytes = Data("S40-FIRMWARE-PAYLOAD".utf8)
+        let br28Bytes = Data("GENERIC-BR28-FIRMWARE-PAYLOAD".utf8)
+        let s40Sha = GitHubReleaseUpdater.sha256Hex(for: s40Bytes)
+        let br28Sha = GitHubReleaseUpdater.sha256Hex(for: br28Bytes)
+        let sumsText = """
+        \(s40Sha)  phon-s40-v0.4.0.phonota
+        \(br28Sha)  phon-generic-br28-v0.4.0.phonota
+        """
+
+        MultiBoardURLProtocol.handler = { req in
+            let url = req.url!
+            let http = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!
+            if url.absoluteString.contains("openhaylou-ios/releases/latest") {
+                let json = """
+                {"tag_name":"v0.1.1","name":"App 0.1.1","body":"","html_url":"https://github.com/TheBakerCat/openhaylou-ios/releases/tag/v0.1.1","prerelease":false,"draft":false,"assets":[]}
+                """
+                return (http, Data(json.utf8))
+            }
+            if url.absoluteString.contains("phon-fw/releases/latest") {
+                let json = """
+                {"tag_name":"v0.4.0","name":"Phon v0.4.0","body":"Multi-board","html_url":"https://github.com/TheBakerCat/phon-fw/releases/tag/v0.4.0","prerelease":false,"draft":false,"assets":[{"name":"phon-s40-v0.4.0.phonota","browser_download_url":"https://example.invalid/phon-s40-v0.4.0.phonota","size":20},{"name":"phon-generic-br28-v0.4.0.phonota","browser_download_url":"https://example.invalid/phon-generic-br28-v0.4.0.phonota","size":29},{"name":"SHA256SUMS.txt","browser_download_url":"https://example.invalid/SHA256SUMS.txt","size":190}]}
+                """
+                return (http, Data(json.utf8))
+            }
+            if url.lastPathComponent == "SHA256SUMS.txt" {
+                return (http, Data(sumsText.utf8))
+            }
+            if url.lastPathComponent == "phon-s40-v0.4.0.phonota" {
+                return (http, s40Bytes)
+            }
+            if url.lastPathComponent == "phon-generic-br28-v0.4.0.phonota" {
+                return (http, br28Bytes)
+            }
+            return (HTTPURLResponse(url: url, statusCode: 404, httpVersion: nil, headerFields: nil)!, Data())
+        }
+
+        let updater = GitHubReleaseUpdater(session: session, userDefaults: defaults)
+
+        // S40 selects only phon-s40-*.phonota
+        let s40Summary = try #require(try await updater.checkForUpdates(
+            currentAppVersion: "0.1.1",
+            isPhonConnected: true,
+            boardSlug: "s40",
+            currentFirmwareBuildInfo: PhonBuildInfo(major: 0, minor: 3, patch: 0, isRelease: true, versionString: "0.3.0", modelName: "Haylou S40"),
+            currentFirmwareVersionString: "v0.3.0",
+            manual: true
+        ))
+        let release = try #require(s40Summary.firmwareRelease)
+        let s40Verified = try await updater.downloadAndVerifyFirmware(from: release, boardSlug: "s40")
+        #expect(s40Verified.fileName == "phon-s40-v0.4.0.phonota")
+        #expect(s40Verified.data == s40Bytes)
+
+        // Generic BR28 selects only phon-generic-br28-*.phonota
+        let br28Summary = try #require(try await updater.checkForUpdates(
+            currentAppVersion: "0.1.1",
+            isPhonConnected: true,
+            boardSlug: "generic-br28",
+            currentFirmwareBuildInfo: PhonBuildInfo(major: 0, minor: 3, patch: 0, isRelease: true, versionString: "0.3.0", modelName: "Phon Generic BR28"),
+            currentFirmwareVersionString: "v0.3.0",
+            manual: true
+        ))
+        #expect(br28Summary.firmwareRelease != nil)
+        let br28Verified = try await updater.downloadAndVerifyFirmware(from: try #require(br28Summary.firmwareRelease), boardSlug: "generic-br28")
+        #expect(br28Verified.fileName == "phon-generic-br28-v0.4.0.phonota")
+        #expect(br28Verified.data == br28Bytes)
+
+        // Unknown / nil boardSlug never matches any .phonota
+        let nilBoardSummary = try #require(try await updater.checkForUpdates(
+            currentAppVersion: "0.1.1",
+            isPhonConnected: true,
+            boardSlug: nil,
+            currentFirmwareBuildInfo: PhonBuildInfo(major: 0, minor: 3, patch: 0, isRelease: true, versionString: "0.3.0", modelName: "Phon Device"),
+            currentFirmwareVersionString: "v0.3.0",
+            manual: true
+        ))
+        #expect(nilBoardSummary.firmwareRelease == nil)
+
+        // Unmatched board slug never falls back to another board's .phonota
+        let unmatchedSummary = try #require(try await updater.checkForUpdates(
+            currentAppVersion: "0.1.1",
+            isPhonConnected: true,
+            boardSlug: "unknown-board",
+            currentFirmwareBuildInfo: PhonBuildInfo(major: 0, minor: 3, patch: 0, isRelease: true, versionString: "0.3.0"),
+            currentFirmwareVersionString: "v0.3.0",
+            manual: true
+        ))
+        #expect(unmatchedSummary.firmwareRelease == nil)
+
+        var threwNilSlug = false
+        do {
+            _ = try await updater.downloadAndVerifyFirmware(from: release, boardSlug: nil)
+        } catch GitHubUpdaterError.missingFirmwareAsset {
+            threwNilSlug = true
+        }
+        #expect(threwNilSlug == true)
+
+        var threwWrongSlug = false
+        do {
+            _ = try await updater.downloadAndVerifyFirmware(from: release, boardSlug: "other-board")
+        } catch GitHubUpdaterError.missingFirmwareAsset {
+            threwWrongSlug = true
+        }
+        #expect(threwWrongSlug == true)
     }
 
     private static func makeTestWav48kStereo(taps: Int) -> Data {
