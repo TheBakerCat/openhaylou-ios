@@ -633,6 +633,7 @@ struct OpenHaylouKitTests {
         #expect(snap.capabilities.supportsHumNotchTracker == true)
         #expect(snap.capabilities.supportsSpeakToChat == true)
         #expect(snap.capabilities.supportsTransparencyProfiles == true)
+        #expect(snap.capabilities.supportsRename == true)
 
         snap = try await core.setListeningMode(.adaptive)
         var smartCfg = snap.phonSmartAncConfig
@@ -1499,6 +1500,111 @@ struct OpenHaylouKitTests {
         #expect(!recorder.states.contains(.connecting))
 
         await store2.disconnect()
+    }
+
+    @Test("Phon device rename capability, hardware name hydration, 28-byte UTF-8 boundary, and validation")
+    @MainActor
+    func phonDeviceRenameEndToEnd() async throws {
+        final class MockRenamePhonTransport: OpenHaylouPlatformTransport, @unchecked Sendable {
+            let kind: ConnectionTransportKind = .coreBluetooth
+            private let lock = NSLock()
+            private let ioQueue = DispatchQueue(label: "org.openhaylou.tests.phon-rename-mock")
+            private var inboundHandler: (@Sendable (Data) -> Void)?
+            private var peer: OpaquePointer?
+
+            init() {
+                let selfPtr = Unmanaged.passUnretained(self).toOpaque()
+                self.peer = cphon_sim_peer_create_phon(
+                    { channel, dataPtr, len, ctxPtr in
+                        guard (channel == UInt8(PHON_CHANNEL_PHON_GATT.rawValue) || channel == UInt8(PHON_CHANNEL_PHON_OTA.rawValue)),
+                              let dataPtr, let ctxPtr, len > 0 else { return }
+                        let mock = Unmanaged<MockRenamePhonTransport>.fromOpaque(ctxPtr).takeUnretainedValue()
+                        mock.deliver(Data(bytes: dataPtr, count: len))
+                    },
+                    selfPtr
+                )
+            }
+
+            deinit {
+                if let p = peer { cphon_sim_peer_destroy(p) }
+            }
+
+            func setInboundHandler(_ handler: (@Sendable (Data) -> Void)?) {
+                lock.withLock { inboundHandler = handler }
+            }
+            func setStateHandler(_ handler: (@Sendable (ConnectionState, String?) -> Void)?) {}
+            func connect(deviceId: String) async throws {}
+            func disconnect() async {}
+            func write(_ bytes: Data) throws {
+                try write(bytes, channel: UInt8(PHON_CHANNEL_PHON_GATT.rawValue))
+            }
+            func write(_ bytes: Data, channel: UInt8) throws {
+                let pOpt = lock.withLock { peer }
+                guard let p = pOpt else { throw OpenHaylouTransportError.notConnected }
+                _ = bytes.withUnsafeBytes { rawBuf in
+                    cphon_sim_peer_write(p, channel, rawBuf.bindMemory(to: UInt8.self).baseAddress, bytes.count)
+                }
+            }
+            private func deliver(_ data: Data) {
+                ioQueue.async { [weak self] in
+                    guard let self else { return }
+                    let cb = self.lock.withLock { self.inboundHandler }
+                    cb?(data)
+                }
+            }
+        }
+
+        // 1. Hardware-reported device_name overrides stale CBPeripheral cached name
+        let mockTransport = MockRenamePhonTransport()
+        let core = CPhonCoreClient()
+        let attached = try await core.attachPhonTransport(mockTransport, modelId: 18, deviceName: "Stale Cached BT Name")
+        #expect(attached.capabilities.supportsRename == true)
+        #expect(attached.identity.bluetoothName != "Stale Cached BT Name")
+        #expect(!attached.identity.bluetoothName.isEmpty)
+
+        // Direct GATT rename round-trip through phon_gatt_set_device_name
+        let renamedSnap = try await core.setBluetoothName("Studio Phon")
+        #expect(renamedSnap.identity.bluetoothName == "Studio Phon")
+        let refreshedSnap = try await core.refreshAllState()
+        #expect(refreshedSnap.identity.bluetoothName == "Studio Phon")
+        await core.disconnect()
+
+        // 2. Store rename rules on Phon: 28-byte limit, whitespace trim, reject empty & control chars
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("openhaylou-ios-phon-rename-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let store = OpenHaylouDeviceStore(
+            coreClient: CPhonCoreClient(),
+            presetStore: CustomPresetStore(storageURL: tempDir.appendingPathComponent("presets.json"))
+        )
+        await store.connectSimulatedPhon()
+        #expect(store.capabilities.supportsRename == true)
+        #expect(store.maxBluetoothNameUtf8Bytes == 28)
+
+        let ok = await store.renameDevice(to: "  Oleg S40  ")
+        #expect(ok == true)
+        #expect(store.identity.bluetoothName == "Oleg S40")
+
+        // Empty / whitespace-only rejected without changing name
+        #expect(await store.renameDevice(to: "   \n\t ") == false)
+        #expect(store.identity.bluetoothName == "Oleg S40")
+
+        // Control chars rejected without changing name
+        #expect(await store.renameDevice(to: "Bad\u{0007}Name") == false)
+        #expect(store.identity.bluetoothName == "Oleg S40")
+        store.lastBannerMessage = nil
+
+        // Long multi-byte UTF-8 name is safely bounded to <= 28 UTF-8 bytes
+        let longPhonName = "Студия Наушники Phon S40 Edition"
+        #expect(await store.renameDevice(to: longPhonName) == true)
+        #expect(store.identity.bluetoothName.utf8.count <= 28)
+        #expect(!store.identity.bluetoothName.isEmpty)
+
+        // Hero card instantiates cleanly with inline rename state
+        let hero = DeviceHeroCard(store: store, onOpenConnectionSheet: {})
+        _ = hero.body
+
+        await store.disconnect()
     }
 
     private static func makeTestWav48kStereo(taps: Int) -> Data {

@@ -990,6 +990,36 @@ public final class CPhonCoreClient: OpenHaylouCoreClient, @unchecked Sendable {
 
     public func setBluetoothName(_ name: String) async throws -> CoreSessionSnapshot {
         let sanitized = PiiRedactor.redact(name)
+        let isPhon = handleLock.withLock { phonClientPtr != nil }
+        if isPhon {
+            return try await runOnWorker {
+                let ofClient = try self.requirePhonClientLocked()
+                var outBuf = [CChar](repeating: 0, count: 64)
+                var devStatus: UInt8 = 0
+                let rc: Int32 = sanitized.withCString { cStr in
+                    outBuf.withUnsafeMutableBufferPointer { buf in
+                        phon_gatt_set_device_name(
+                            ofClient,
+                            cStr,
+                            buf.baseAddress,
+                            buf.count,
+                            3000,
+                            &devStatus
+                        )
+                    }
+                }
+                guard rc == Int32(PHON_OK.rawValue) else {
+                    throw OpenHaylouCoreError(code: rc)
+                }
+                let confirmed = outBuf.withUnsafeBufferPointer { buf in
+                    buf.baseAddress.map { String(cString: $0) } ?? ""
+                }
+                if !confirmed.isEmpty {
+                    self.handleLock.withLock { self.phonDeviceName = confirmed }
+                }
+                return try self.readPhonSnapshotLocked(client: ofClient)
+            }
+        }
         return try await runClientMutation { client in
             sanitized.withCString { cStr in
                 phon_openhaylou_client_set_bluetooth_name(client, cStr)
@@ -1400,6 +1430,12 @@ public final class CPhonCoreClient: OpenHaylouCoreClient, @unchecked Sendable {
             throw OpenHaylouCoreError(code: hrc != Int32(PHON_OK.rawValue) ? hrc : Int32(PHON_ERR_PROTOCOL.rawValue))
         }
         handleLock.withLock {
+            if hydrated.has_device_name {
+                let hwName = Self.stringFromCTuple(hydrated.device_name)
+                if !hwName.isEmpty {
+                    phonDeviceName = hwName
+                }
+            }
             if hydrated.has_cue_config {
                 phonLastCues = PhonCueSettings(
                     enabled: hydrated.cue_config.enabled,
@@ -1592,11 +1628,24 @@ public final class CPhonCoreClient: OpenHaylouCoreClient, @unchecked Sendable {
             let wearEn = (w2.peripheral_config.imu_flags & UInt8(PHON_IMU_FLAG_WEAR_DETECT)) != 0
             handleLock.withLock { phonLastWearDetection = wearEn }
         }
+        var cSnap = phon_session_snapshot_t()
+        if phon_gatt_get_snapshot(client, &cSnap) == Int32(PHON_OK.rawValue), cSnap.has_device_name {
+            let hwName = Self.stringFromCTuple(cSnap.device_name)
+            if !hwName.isEmpty {
+                handleLock.withLock { phonDeviceName = hwName }
+            }
+        }
         return mapPhonDeviceStateToSnapshotLocked(st: st)
     }
 
     private func mapPhonSnapshotFromCallback(cSnap: phon_session_snapshot_t) -> CoreSessionSnapshot {
         handleLock.withLock {
+            if cSnap.has_device_name {
+                let hwName = Self.stringFromCTuple(cSnap.device_name)
+                if !hwName.isEmpty {
+                    phonDeviceName = hwName
+                }
+            }
             if cSnap.has_cue_config {
                 phonLastCues = PhonCueSettings(
                     enabled: cSnap.cue_config.enabled,
@@ -1646,7 +1695,7 @@ public final class CPhonCoreClient: OpenHaylouCoreClient, @unchecked Sendable {
             supportsLdac: (codecs & UInt8(PHON_CODEC_MASK_LDAC)) != 0,
             supportsTouchGestures: false,
             supportsFindMyDevice: false,
-            supportsRename: false,
+            supportsRename: (f & UInt64(PHON_CAP_FEAT_DEVICE_RENAME)) != 0,
             supportsFactoryReset: false,
             supportsWearDetection: (f & UInt64(PHON_CAP_FEAT_WEAR_DETECTION)) != 0,
             supportsAutoOffTimer: false,

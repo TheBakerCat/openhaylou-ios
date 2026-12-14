@@ -12,8 +12,6 @@ public struct ListeningControlView: View {
     @Bindable public var store: OpenHaylouDeviceStore
     public var onOpenConnectionSheet: () -> Void
 
-    @State private var isShowingRenameAlert = false
-    @State private var draftBluetoothName = ""
     @State private var isConfirmingFactoryReset = false
 
     public init(store: OpenHaylouDeviceStore, onOpenConnectionSheet: @escaping () -> Void) {
@@ -72,15 +70,6 @@ public struct ListeningControlView: View {
         #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)
         #endif
-        .alert("Name", isPresented: $isShowingRenameAlert) {
-            TextField("Headphone Name", text: $draftBluetoothName)
-            Button("Cancel", role: .cancel) {}
-            Button("Save") {
-                Task {
-                    await store.renameDevice(to: draftBluetoothName)
-                }
-            }
-        }
         .confirmationDialog(
             "Reset to Factory Settings?",
             isPresented: $isConfirmingFactoryReset,
@@ -277,32 +266,6 @@ public struct ListeningControlView: View {
 
             OpenHaylouCard(padding: OpenHaylouTheme.Spacing.md) {
                 VStack(spacing: OpenHaylouTheme.Spacing.md) {
-                    if store.capabilities.supportsRename {
-                        Button {
-                            draftBluetoothName = store.identity.bluetoothName
-                            isShowingRenameAlert = true
-                        } label: {
-                            HStack {
-                                AlignedRowLabel(
-                                    symbol: "character.cursor.ibeam",
-                                    title: "Name"
-                                )
-                                Spacer()
-                                Text(store.identity.bluetoothName)
-                                    .font(.body)
-                                    .foregroundStyle(.secondary)
-                                    .lineLimit(1)
-                                Image(systemName: "chevron.right")
-                                    .font(.caption.weight(.semibold))
-                                    .foregroundStyle(.tertiary)
-                            }
-                            .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-
-                        Divider()
-                    }
-
                     HStack {
                         AlignedRowLabel(
                             symbol: store.identity.formFactor.symbolName,

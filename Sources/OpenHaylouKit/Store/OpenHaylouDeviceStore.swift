@@ -1132,18 +1132,39 @@ public final class OpenHaylouDeviceStore {
         }
     }
 
+    public var maxBluetoothNameUtf8Bytes: Int {
+        (firmwareFlavor == .phon || capabilities.isPhon) ? 28 : 31
+    }
+
+    public static func containsControlCharacters(_ text: String) -> Bool {
+        text.unicodeScalars.contains { scalar in
+            scalar.value < 0x20 || scalar.value == 0x7F || CharacterSet.controlCharacters.contains(scalar)
+        }
+    }
+
     /// Silently trims Bluetooth local name on a valid UTF-8 character boundary without exposing byte limits in UI.
-    public func renameDevice(to newName: String) async {
-        guard !otaPhase.isRunning else { return }
-        let cleaned = PiiRedactor.redact(newName.trimmingCharacters(in: .whitespacesAndNewlines))
-        let safeName = Self.trimUtf8Prefix(cleaned, maxUtf8Length: 31)
-        guard !safeName.isEmpty else { return }
+    @discardableResult
+    public func renameDevice(to newName: String) async -> Bool {
+        guard !otaPhase.isRunning, connectionState == .connected, capabilities.supportsRename else {
+            return false
+        }
+        let trimmed = newName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return false }
+        if Self.containsControlCharacters(trimmed) {
+            lastBannerMessage = "Headphone name can't contain control characters."
+            return false
+        }
+        let cleaned = PiiRedactor.redact(trimmed)
+        let safeName = Self.trimUtf8Prefix(cleaned, maxUtf8Length: maxBluetoothNameUtf8Bytes)
+        guard !safeName.isEmpty else { return false }
         do {
             let snapshot = try await coreClient.setBluetoothName(safeName)
             applySnapshot(snapshot)
             hapticTick &+= 1
+            return true
         } catch {
             lastBannerMessage = PiiRedactor.redact(error.localizedDescription)
+            return false
         }
     }
 
