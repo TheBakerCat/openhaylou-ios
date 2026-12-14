@@ -90,15 +90,18 @@ jobs:
           name: openhaylou-ios-${{ steps.meta.outputs.version }}
           path: dist/*
 
+      - name: Extract release notes from tag
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          git tag -l --format='%(contents)' "${{ steps.meta.outputs.tag }}" > release-notes.md
+          if [ ! -s release-notes.md ]; then
+            echo "## OpenHaylou iOS ${{ steps.meta.outputs.tag }}" > release-notes.md
+          fi
+
       - name: Publish GitHub Release
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
           files: dist/*
-          generate_release_notes: true
-          body: |
-            ## OpenHaylou iOS `${{ steps.meta.outputs.tag }}`
-
-            ### Artifacts
-            - `OpenHaylou-${{ steps.meta.outputs.version }}-ios-unsigned.ipa` — Unsigned ARM64 iOS application bundle for sideloading via **AltStore**, **SideStore**, **Sideloadly**, or **TrollStore**.
-            - `SHA256SUMS.txt` — SHA-256 checksums for all artifacts.
+          body_path: release-notes.md
+          generate_release_notes: false
