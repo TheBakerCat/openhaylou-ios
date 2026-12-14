@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: BSD-3-Clause
 
 import Foundation
+import CryptoKit
 
 // MARK: - Connection Sync Status (Non-Blocking Live Indicator)
 
@@ -904,17 +905,27 @@ public enum DeviceLogEntryCategory: String, Sendable, Equatable {
 
 public struct DeviceLogEntry: Identifiable, Equatable, Sendable {
     public let id: String
-    public let capturedAt: Date
+    public var capturedAt: Date
+    public var firstSeenAt: Date?
     public let uptimeMs: UInt32?
+    public let slotIndex: Int?
+    public let bank: Int?
+    public let crashFingerprint: String?
     public let category: DeviceLogEntryCategory
     public let title: String
     public let detail: String
     public let formattedExport: String
 
+    public var body: String { detail }
+
     public init(
         id: String,
         capturedAt: Date,
+        firstSeenAt: Date? = nil,
         uptimeMs: UInt32? = nil,
+        slotIndex: Int? = nil,
+        bank: Int? = nil,
+        crashFingerprint: String? = nil,
         category: DeviceLogEntryCategory,
         title: String,
         detail: String,
@@ -922,11 +933,38 @@ public struct DeviceLogEntry: Identifiable, Equatable, Sendable {
     ) {
         self.id = id
         self.capturedAt = capturedAt
+        self.firstSeenAt = firstSeenAt
         self.uptimeMs = uptimeMs
+        self.slotIndex = slotIndex
+        self.bank = bank
+        self.crashFingerprint = crashFingerprint
         self.category = category
         self.title = title
         self.detail = detail
         self.formattedExport = formattedExport
+    }
+
+    public var resolvedCrashFingerprint: String {
+        if let crashFingerprint, !crashFingerprint.isEmpty {
+            return crashFingerprint
+        }
+        return Self.makeCrashFingerprint(
+            slotIndex: slotIndex ?? 0,
+            bank: bank ?? 0,
+            uptimeMs: uptimeMs ?? 0,
+            body: detail
+        )
+    }
+
+    public static func makeCrashFingerprint(
+        slotIndex: Int,
+        bank: Int,
+        uptimeMs: UInt32,
+        body: String
+    ) -> String {
+        let digest = SHA256.hash(data: Data(body.utf8))
+        let bodyHash = digest.prefix(8).map { String(format: "%02x", $0) }.joined()
+        return "\(slotIndex)|\(bank)|\(uptimeMs)|\(bodyHash)"
     }
 
     public var formattedUptime: String? {

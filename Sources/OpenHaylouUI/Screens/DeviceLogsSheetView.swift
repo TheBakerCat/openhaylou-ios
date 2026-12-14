@@ -15,15 +15,20 @@ public struct DeviceLogsSheetView: View {
     @Bindable public var store: OpenHaylouDeviceStore
     @Environment(\.dismiss) private var dismiss
 
-    @State private var entries: [DeviceLogEntry] = []
     @State private var isLoading = false
     @State private var loadError: String?
     @State private var filter: DeviceLogFilter = .all
     @State private var sortOrder: DeviceLogSortOrder = .newestFirst
     @State private var copiedFeedback = false
+    @State private var copiedEntryId: String?
+    @State private var copiedEntryResetTask: Task<Void, Never>?
 
     public init(store: OpenHaylouDeviceStore) {
         self.store = store
+    }
+
+    private var entries: [DeviceLogEntry] {
+        store.deviceLogs
     }
 
     private var visibleEntries: [DeviceLogEntry] {
@@ -35,21 +40,33 @@ public struct DeviceLogsSheetView: View {
             }
         }
         return filtered.sorted { lhs, rhs in
-            switch sortOrder {
-            case .newestFirst:
-                return lhs.capturedAt > rhs.capturedAt
-            case .oldestFirst:
-                return lhs.capturedAt < rhs.capturedAt
+            let lhsDate = lhs.firstSeenAt ?? lhs.capturedAt
+            let rhsDate = rhs.firstSeenAt ?? rhs.capturedAt
+            if lhsDate != rhsDate {
+                switch sortOrder {
+                case .newestFirst:
+                    return lhsDate > rhsDate
+                case .oldestFirst:
+                    return lhsDate < rhsDate
+                }
             }
+            let lhsSlot = lhs.slotIndex ?? Int.max
+            let rhsSlot = rhs.slotIndex ?? Int.max
+            if lhsSlot != rhsSlot {
+                return lhsSlot < rhsSlot
+            }
+            return lhs.id < rhs.id
         }
     }
 
     private var exportText: String {
         let header = "Phon Device Logs · \(store.identity.modelDisplayName) (\(store.identity.firmwareVersion))\n"
         let body = visibleEntries.map { entry in
-            let dateStr = entry.capturedAt.formatted(date: .abbreviated, time: .standard)
+            let date = entry.firstSeenAt ?? entry.capturedAt
+            let label = entry.category == .crash ? "First seen" : "Fetched"
+            let dateStr = date.formatted(date: .abbreviated, time: .standard)
             let uptimeStr = entry.formattedUptime.map { " [uptime \($0)]" } ?? ""
-            return "[\(dateStr)]\(uptimeStr) \(entry.formattedExport)"
+            return "[\(label) \(dateStr)]\(uptimeStr) \(entry.formattedExport)"
         }.joined(separator: "\n")
         return header + "\n" + body
     }
@@ -138,10 +155,14 @@ public struct DeviceLogsSheetView: View {
                     Button {
                         copyLogsToClipboard()
                     } label: {
-                        Image(systemName: copiedFeedback ? "checkmark" : "doc.on.doc")
+                        HStack(spacing: 4) {
+                            Image(systemName: copiedFeedback ? "checkmark" : "doc.on.doc")
+                            Text("Copy All")
+                        }
+                        .font(.subheadline.weight(.medium))
                     }
                     .disabled(visibleEntries.isEmpty)
-                    .accessibilityLabel("Copy logs")
+                    .accessibilityLabel("Copy All")
 
                     if !visibleEntries.isEmpty {
                         ShareLink(
@@ -162,8 +183,9 @@ public struct DeviceLogsSheetView: View {
 
     @ViewBuilder
     private func logRow(_ entry: DeviceLogEntry) -> some View {
+        let isCopied = copiedEntryId == entry.id
         VStack(alignment: .leading, spacing: OpenHaylouTheme.Spacing.xxs) {
-            HStack(spacing: OpenHaylouTheme.Spacing.xs) {
+            HStack(alignment: .center, spacing: OpenHaylouTheme.Spacing.xs) {
                 Text(entry.category.rawValue)
                     .font(.caption2.weight(.semibold))
                     .foregroundStyle(.white)
@@ -174,53 +196,109 @@ public struct DeviceLogsSheetView: View {
                         in: Capsule()
                     )
 
-                Text(entry.capturedAt.formatted(date: .omitted, time: .standard))
+                Text(entryTimestampLabel(entry))
                     .font(.caption.monospacedDigit())
                     .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.85)
+
+                Spacer(minLength: 4)
+
+                Button {
+                    copyEntryToClipboard(entry)
+                } label: {
+                    Image(systemName: isCopied ? "checkmark" : "doc.on.doc")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(isCopied ? OpenHaylouTheme.positive : .secondary)
+                        .frame(width: 28, height: 28)
+                        .contentShape(Capsule())
+                        .liquidGlassCapsule(isSelected: isCopied, interactive: true)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(isCopied ? "Copied \(entry.title)" : "Copy \(entry.title)")
+            }
+
+            HStack(spacing: OpenHaylouTheme.Spacing.xs) {
+                Text(entry.title)
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(.primary)
 
                 if let uptime = entry.formattedUptime {
                     Text("· \(uptime)")
                         .font(.caption.monospacedDigit())
                         .foregroundStyle(.secondary)
                 }
-
-                Spacer()
             }
 
-            Text(entry.title)
-                .font(.subheadline.weight(.medium))
-                .foregroundStyle(.primary)
-
-            Text(entry.detail)
+            Text(entry.body)
                 .font(.caption.monospaced())
                 .foregroundStyle(.secondary)
                 .textSelection(.enabled)
         }
         .padding(.vertical, 4)
+        .animation(OpenHaylouTheme.controlAnimation, value: isCopied)
+    }
+
+    private func entryTimestampLabel(_ entry: DeviceLogEntry) -> String {
+        let date = entry.firstSeenAt ?? entry.capturedAt
+        if entry.category == .crash {
+            return "First seen \(date.formatted(date: .abbreviated, time: .standard))"
+        } else {
+            return "Fetched \(date.formatted(date: .omitted, time: .standard))"
+        }
+    }
+
+    private func singleEntryExportText(_ entry: DeviceLogEntry) -> String {
+        let date = entry.firstSeenAt ?? entry.capturedAt
+        let timestampPrefix = entry.category == .crash ? "First seen" : "Fetched"
+        var metaParts = [
+            entry.category.rawValue,
+            "\(timestampPrefix) \(date.formatted(date: .abbreviated, time: .standard))"
+        ]
+        if let uptime = entry.formattedUptime {
+            metaParts.append("Uptime \(uptime)")
+        }
+        let meta = metaParts.joined(separator: " · ")
+        return "[\(entry.title)]\n\(meta)\n\(entry.body)"
     }
 
     private func loadLogs() async {
         isLoading = true
         loadError = nil
         do {
-            entries = try await store.fetchDeviceLogs()
+            try await store.loadDeviceLogs()
         } catch {
             loadError = PiiRedactor.redact(error.localizedDescription)
         }
         isLoading = false
     }
 
+    private func copyEntryToClipboard(_ entry: DeviceLogEntry) {
+        copyStringToPasteboard(singleEntryExportText(entry))
+        copiedEntryResetTask?.cancel()
+        copiedEntryId = entry.id
+        copiedEntryResetTask = Task {
+            try? await Task.sleep(for: .seconds(1.5))
+            guard !Task.isCancelled, copiedEntryId == entry.id else { return }
+            copiedEntryId = nil
+        }
+    }
+
     private func copyLogsToClipboard() {
-        #if canImport(UIKit)
-        UIPasteboard.general.string = exportText
-        #elseif canImport(AppKit)
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(exportText, forType: .string)
-        #endif
+        copyStringToPasteboard(exportText)
         copiedFeedback = true
         Task {
             try? await Task.sleep(for: .seconds(1.5))
             copiedFeedback = false
         }
+    }
+
+    private func copyStringToPasteboard(_ text: String) {
+        #if canImport(UIKit)
+        UIPasteboard.general.string = text
+        #elseif canImport(AppKit)
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(text, forType: .string)
+        #endif
     }
 }

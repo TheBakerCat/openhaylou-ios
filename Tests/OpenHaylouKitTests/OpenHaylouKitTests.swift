@@ -2156,6 +2156,185 @@ struct OpenHaylouKitTests {
         #expect(threwWrongSlug == true)
     }
 
+    @Test("Device logs persist per-crash firstSeenAt timestamps across refreshes, prune to 64, sort cleanly, and clear on disconnect")
+    @MainActor
+    func deviceLogsFirstSeenTimestampPersistence() async throws {
+        final class MockDeviceLogsCoreClient: OpenHaylouCoreClient, @unchecked Sendable {
+            private let lock = NSLock()
+            var entries: [DeviceLogEntry] = []
+
+            func catalogModels() -> [HaylouCatalogModel] { [] }
+            func resolveModel(pid: UInt16) -> (name: String, formFactor: DeviceFormFactor, capabilities: DeviceCapabilities) {
+                ("Haylou S40", .headset, .s40Default)
+            }
+            func setStateObserver(_ observer: (@Sendable (CoreSessionSnapshot) -> Void)?) {}
+            func connectSimulatedS40() async throws -> CoreSessionSnapshot { CoreSessionSnapshot() }
+            func connectSimulatedModel(modelId: UInt16) async throws -> CoreSessionSnapshot { CoreSessionSnapshot() }
+            func connectSimulatedPhon() async throws -> CoreSessionSnapshot {
+                CoreSessionSnapshot(capabilities: DeviceCapabilities(isPhon: true), firmwareFlavor: .phon)
+            }
+            func attachPlatformTransport(_ transport: OpenHaylouPlatformTransport, pid: UInt16, deviceName: String) async throws -> CoreSessionSnapshot { CoreSessionSnapshot() }
+            func disconnect() async {}
+            func refreshAllState() async throws -> CoreSessionSnapshot { CoreSessionSnapshot() }
+            func setListeningMode(_ mode: ListeningMode) async throws -> CoreSessionSnapshot { CoreSessionSnapshot() }
+            func setAncLevel(_ level: NoiseReductionLevel) async throws -> CoreSessionSnapshot { CoreSessionSnapshot() }
+            func setWindNoiseReduction(_ enabled: Bool) async throws -> CoreSessionSnapshot { CoreSessionSnapshot() }
+            func setBuiltInEqPreset(_ preset: BuiltInEqPreset) async throws -> CoreSessionSnapshot { CoreSessionSnapshot() }
+            func setSoundMarketPreset(_ preset: SoundMarketPreset) async throws -> CoreSessionSnapshot { CoreSessionSnapshot() }
+            func setCustomEqualizerGains(_ gainsDb: [Int8]) async throws -> CoreSessionSnapshot { CoreSessionSnapshot() }
+            func setSpatialAudioMode(_ mode: SpatialAudioMode) async throws -> CoreSessionSnapshot { CoreSessionSnapshot() }
+            func setSpatialAudioScene(_ scene: SpatialAudioScene) async throws -> CoreSessionSnapshot { CoreSessionSnapshot() }
+            func setGameMode(_ enabled: Bool) async throws -> CoreSessionSnapshot { CoreSessionSnapshot() }
+            func setMultipoint(_ enabled: Bool) async throws -> CoreSessionSnapshot { CoreSessionSnapshot() }
+            func setLdac(_ enabled: Bool) async throws -> CoreSessionSnapshot { CoreSessionSnapshot() }
+            func setGesture(side: EarSide, trigger: GestureTrigger, action: GestureAction) async throws -> CoreSessionSnapshot { CoreSessionSnapshot() }
+            func setBluetoothName(_ name: String) async throws -> CoreSessionSnapshot { CoreSessionSnapshot() }
+            func setFindDeviceRinging(_ ringing: Bool) async throws -> CoreSessionSnapshot { CoreSessionSnapshot() }
+            func setWearDetection(_ enabled: Bool) async throws -> CoreSessionSnapshot { CoreSessionSnapshot() }
+            func setAutoOffTimer(_ option: AutoOffTimerOption) async throws -> CoreSessionSnapshot { CoreSessionSnapshot() }
+            func factoryReset() async throws -> CoreSessionSnapshot { CoreSessionSnapshot() }
+            func verifyUfwData(_ data: Data, fileName: String) throws -> UfwVerificationReport { fatalError("unused") }
+            func runOtaUpdate(ufwData: Data, onProgress: @escaping @Sendable (OtaCoordinatorPhase) -> Void) async throws -> CoreSessionSnapshot { CoreSessionSnapshot() }
+            func fetchDeviceLogs() async throws -> [DeviceLogEntry] {
+                lock.withLock { entries }
+            }
+        }
+
+        let suiteName = "phon_logs_first_seen_test_\(UUID().uuidString)"
+        let appDefaults = UserDefaults(suiteName: suiteName)!
+        defer { appDefaults.removePersistentDomain(forName: suiteName) }
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("openhaylou-ios-logs-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let mock = MockDeviceLogsCoreClient()
+        let store = OpenHaylouDeviceStore(
+            coreClient: mock,
+            presetStore: CustomPresetStore(storageURL: tempDir.appendingPathComponent("presets.json")),
+            proEqDefaults: appDefaults,
+            appDefaults: appDefaults
+        )
+        await store.connectSimulatedPhon()
+
+        let t1 = Date(timeIntervalSince1970: 1_700_000_000)
+        let t2 = Date(timeIntervalSince1970: 1_700_003_600)
+        let t3 = Date(timeIntervalSince1970: 1_700_007_200)
+
+        let crashSlot0 = DeviceLogEntry(
+            id: "crash-0-1-12000-1111",
+            capturedAt: t1,
+            uptimeMs: 12_000,
+            slotIndex: 0,
+            bank: 1,
+            category: .crash,
+            title: "Crash · HardFault",
+            detail: "pc=0x1000 lr=0x2000",
+            formattedExport: "Crash · HardFault\npc=0x1000 lr=0x2000"
+        )
+        let runtime1 = DeviceLogEntry(
+            id: "runtime-0-1000",
+            capturedAt: t1,
+            uptimeMs: 1_000,
+            category: .runtime,
+            title: "Boot",
+            detail: "[00:00:01.000] Boot: OK",
+            formattedExport: "[Runtime] [00:00:01.000] Boot: OK"
+        )
+        mock.entries = [crashSlot0, runtime1]
+
+        let firstRefresh = try await store.loadDeviceLogs(now: t1)
+        #expect(firstRefresh.count == 2)
+        let firstCrash0 = try #require(firstRefresh.first { $0.id == crashSlot0.id })
+        #expect(firstCrash0.firstSeenAt == t1)
+        #expect(firstCrash0.capturedAt == t1)
+
+        // Second refresh later at t2: core reports newer fetch timestamps for all entries,
+        // plus two brand-new crash slots (slot 5 and slot 2) discovered at t2.
+        var crashSlot0Refetched = crashSlot0
+        crashSlot0Refetched.capturedAt = t2
+        let crashSlot5 = DeviceLogEntry(
+            id: "crash-5-2-44000-5555",
+            capturedAt: t2,
+            uptimeMs: 44_000,
+            slotIndex: 5,
+            bank: 2,
+            category: .crash,
+            title: "Crash · Assert",
+            detail: "assert line 42",
+            formattedExport: "Crash · Assert\nassert line 42"
+        )
+        let crashSlot2 = DeviceLogEntry(
+            id: "crash-2-2-33000-2222",
+            capturedAt: t2,
+            uptimeMs: 33_000,
+            slotIndex: 2,
+            bank: 2,
+            category: .crash,
+            title: "Crash · Watchdog",
+            detail: "wdt expired",
+            formattedExport: "Crash · Watchdog\nwdt expired"
+        )
+        let runtime2 = DeviceLogEntry(
+            id: "runtime-0-2000",
+            capturedAt: t2,
+            uptimeMs: 2_000,
+            category: .runtime,
+            title: "Audio",
+            detail: "[00:00:02.000] Audio: Ready",
+            formattedExport: "[Runtime] [00:00:02.000] Audio: Ready"
+        )
+        mock.entries = [crashSlot0Refetched, crashSlot5, crashSlot2, runtime2]
+
+        let secondRefresh = try await store.loadDeviceLogs(now: t2)
+        let crashes = secondRefresh.filter { $0.category == .crash }
+        #expect(crashes.map(\.id) == [crashSlot2.id, crashSlot5.id, crashSlot0.id])
+        #expect(crashes[0].firstSeenAt == t2)
+        #expect(crashes[1].firstSeenAt == t2)
+        #expect(crashes[2].firstSeenAt == t1)
+        #expect(crashes[2].capturedAt == t1)
+
+        let refreshedRuntime = try #require(secondRefresh.first { $0.category == .runtime })
+        #expect(refreshedRuntime.firstSeenAt == nil)
+        #expect(refreshedRuntime.capturedAt == t2)
+
+        // Disconnect clears stale deviceLogs state, while UserDefaults persists across new store instances.
+        await store.disconnect()
+        #expect(store.deviceLogs.isEmpty)
+
+        let store2 = OpenHaylouDeviceStore(
+            coreClient: mock,
+            presetStore: CustomPresetStore(storageURL: tempDir.appendingPathComponent("presets2.json")),
+            proEqDefaults: appDefaults,
+            appDefaults: appDefaults
+        )
+        await store2.connectSimulatedPhon()
+        let thirdRefresh = try await store2.loadDeviceLogs(now: t3)
+        let persistedCrash0 = try #require(thirdRefresh.first { $0.id == crashSlot0.id })
+        #expect(persistedCrash0.firstSeenAt == t1)
+
+        // Verify pruning to 64 newest entries in UserDefaults.
+        for idx in 0..<70 {
+            let bulkCrash = DeviceLogEntry(
+                id: "crash-bulk-\(idx)",
+                capturedAt: t3,
+                uptimeMs: UInt32(100_000 + idx),
+                slotIndex: idx % 16,
+                bank: 1,
+                category: .crash,
+                title: "Crash #\(idx)",
+                detail: "bulk crash body \(idx)",
+                formattedExport: "bulk crash body \(idx)"
+            )
+            mock.entries = [bulkCrash]
+            _ = try await store2.loadDeviceLogs(now: t3.addingTimeInterval(Double(idx + 1)))
+        }
+        let persistedDict = try #require(
+            appDefaults.dictionary(forKey: OpenHaylouDeviceStore.crashFirstSeenTimestampsKey)
+        )
+        #expect(persistedDict.count == 64)
+        #expect(persistedDict[crashSlot0.resolvedCrashFingerprint] == nil)
+    }
+
     private static func makeTestWav48kStereo(taps: Int) -> Data {
         let channels: UInt16 = 2
         let sampleRate: UInt32 = 48_000

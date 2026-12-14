@@ -3051,7 +3051,6 @@ public final class CPhonCoreClient: OpenHaylouCoreClient, @unchecked Sendable {
                 phon_gatt_read_all_crash_dumps(ofClient, buf.baseAddress, maxSlots, &slotCount, 4000, &devStatus)
             }
             if crashRc == Int32(PHON_OK.rawValue), slotCount > 0 {
-                let bootAnchor = fetchDate.addingTimeInterval(-Double(maxRuntimeUptimeMs) / 1000.0 - 1.0)
                 for idx in 0..<min(slotCount, maxSlots) {
                     let s = slots[idx]
                     let reason = Self.stringFromCTuple(s.reason)
@@ -3059,12 +3058,21 @@ public final class CPhonCoreClient: OpenHaylouCoreClient, @unchecked Sendable {
                     let formatted = PiiRedactor.redact(Self.stringFromCTuple(s.formatted))
                     let title = reason.isEmpty ? "Crash Slot \(s.slot_index)" : "Crash · \(reason)"
                     let detail = formatted.isEmpty ? logTail : formatted
-                    let ts = bootAnchor.addingTimeInterval(-Double(idx))
+                    let fp = DeviceLogEntry.makeCrashFingerprint(
+                        slotIndex: Int(s.slot_index),
+                        bank: Int(s.bank),
+                        uptimeMs: s.uptime_ms,
+                        body: detail
+                    )
                     entries.append(
                         DeviceLogEntry(
-                            id: "crash-\(s.slot_index)-\(s.uptime_ms)-\(s.crc16)",
-                            capturedAt: ts,
+                            id: "crash-\(s.slot_index)-\(s.bank)-\(s.uptime_ms)-\(s.crc16)",
+                            capturedAt: fetchDate,
+                            firstSeenAt: fetchDate,
                             uptimeMs: s.uptime_ms,
+                            slotIndex: Int(s.slot_index),
+                            bank: Int(s.bank),
+                            crashFingerprint: fp,
                             category: .crash,
                             title: title,
                             detail: detail,

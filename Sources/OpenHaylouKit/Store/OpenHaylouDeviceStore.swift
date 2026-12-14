@@ -436,6 +436,7 @@ public final class OpenHaylouDeviceStore {
     public private(set) var pairingProtoSettings: PairingProtoSettings = PairingProtoSettings()
     public private(set) var findMySettings: FindMySettings = FindMySettings()
     public private(set) var crashDump: CrashDumpSummary = CrashDumpSummary()
+    public private(set) var deviceLogs: [DeviceLogEntry] = []
     public private(set) var isSyncingStudio: Bool = false
     public private(set) var proPeqTxCount: Int = 0
 
@@ -489,6 +490,8 @@ public final class OpenHaylouDeviceStore {
     }
 
     public static let dismissedCrashFingerprintKey = "openhaylou.dismissedCrashFingerprint"
+    public static let crashFirstSeenTimestampsKey = "openhaylou.deviceLogs.crashFirstSeenAt"
+    private static let maxPersistedCrashTimestamps = 64
 
     private var userExplicitDisconnect: Bool = false
     private var autoConnectingDeviceId: String?
@@ -627,6 +630,7 @@ public final class OpenHaylouDeviceStore {
                 if self.activeTransportKind == .coreBluetooth {
                     self.connectionState = state
                     if state == .disconnected || state == .failed {
+                        self.deviceLogs = []
                         self.coreClient.notifyTransportDisconnected()
                         if !self.userExplicitDisconnect,
                            !self.otaPhase.isRunning,
@@ -648,6 +652,7 @@ public final class OpenHaylouDeviceStore {
                 if self.activeTransportKind == .externalAccessory {
                     self.connectionState = state
                     if state == .disconnected || state == .failed {
+                        self.deviceLogs = []
                         self.coreClient.notifyTransportDisconnected()
                     }
                     if let detail {
@@ -727,6 +732,7 @@ public final class OpenHaylouDeviceStore {
         activeDemoModelId = 18
         connectionState = .connecting
         lastBannerMessage = nil
+        deviceLogs = []
         prepareProPeqCache(forDeviceId: "sim-phon-s40")
         do {
             let snapshot = try await coreClient.connectSimulatedPhon()
@@ -771,6 +777,7 @@ public final class OpenHaylouDeviceStore {
             activeDemoModelId = 18
             connectionState = .connecting
             lastBannerMessage = nil
+            deviceLogs = []
             do {
                 let snapshot = try await coreClient.connectSimulatedS40()
                 activeDevice = .simulatedS40
@@ -794,6 +801,7 @@ public final class OpenHaylouDeviceStore {
         activeDemoModelId = model.modelId
         connectionState = .connecting
         lastBannerMessage = nil
+        deviceLogs = []
         do {
             let snapshot = try await coreClient.connectSimulatedModel(modelId: model.modelId)
             activeDevice = DiscoveredHaylouDevice(
@@ -848,6 +856,7 @@ public final class OpenHaylouDeviceStore {
             activeTransportKind = .coreBluetooth
             connectionState = .connecting
             lastBannerMessage = nil
+            deviceLogs = []
             if device.firmwareFlavor == .phon {
                 prepareProPeqCache(forDeviceId: device.id)
             }
@@ -891,6 +900,7 @@ public final class OpenHaylouDeviceStore {
             activeTransportKind = .externalAccessory
             connectionState = .connecting
             lastBannerMessage = nil
+            deviceLogs = []
             do {
                 let snapshot = try await coreClient.attachPlatformTransport(
                     accessoryTransport,
@@ -924,6 +934,7 @@ public final class OpenHaylouDeviceStore {
         await accessoryTransport.disconnect()
         await coreClient.disconnect()
         activeDevice = nil
+        deviceLogs = []
         connectionState = .disconnected
     }
 
@@ -2491,8 +2502,95 @@ public final class OpenHaylouDeviceStore {
     }
 
     public func fetchDeviceLogs() async throws -> [DeviceLogEntry] {
-        guard firmwareFlavor == .phon else { return [] }
-        return try await coreClient.fetchDeviceLogs()
+        try await loadDeviceLogs()
+    }
+
+    @discardableResult
+    public func loadDeviceLogs(now: Date = Date()) async throws -> [DeviceLogEntry] {
+        guard firmwareFlavor == .phon else {
+            deviceLogs = []
+            return []
+        }
+        let rawEntries = try await coreClient.fetchDeviceLogs()
+        let resolved = resolveAndPersistDeviceLogs(rawEntries, now: now)
+        deviceLogs = resolved
+        return resolved
+    }
+
+    private func resolveAndPersistDeviceLogs(_ entries: [DeviceLogEntry], now: Date) -> [DeviceLogEntry] {
+        var persisted = loadPersistedCrashTimestamps()
+        let nowEpoch = now.timeIntervalSince1970
+        var didMutate = false
+
+        var resolved: [DeviceLogEntry] = []
+        resolved.reserveCapacity(entries.count)
+
+        for var entry in entries {
+            if entry.category == .crash {
+                let fp = entry.resolvedCrashFingerprint
+                let seenEpoch: TimeInterval
+                if let existing = persisted[fp] {
+                    seenEpoch = existing
+                } else {
+                    seenEpoch = nowEpoch
+                    persisted[fp] = nowEpoch
+                    didMutate = true
+                }
+                let seenDate = Date(timeIntervalSince1970: seenEpoch)
+                entry.firstSeenAt = seenDate
+                entry.capturedAt = seenDate
+            } else {
+                entry.firstSeenAt = nil
+            }
+            resolved.append(entry)
+        }
+
+        if persisted.count > Self.maxPersistedCrashTimestamps {
+            let pruned = persisted
+                .sorted { lhs, rhs in
+                    if lhs.value != rhs.value {
+                        return lhs.value > rhs.value
+                    }
+                    return lhs.key < rhs.key
+                }
+                .prefix(Self.maxPersistedCrashTimestamps)
+            persisted = Dictionary(uniqueKeysWithValues: pruned.map { ($0.key, $0.value) })
+            didMutate = true
+        }
+
+        if didMutate {
+            appDefaults.set(persisted, forKey: Self.crashFirstSeenTimestampsKey)
+        }
+
+        return resolved.sorted { lhs, rhs in
+            let lhsDate = lhs.firstSeenAt ?? lhs.capturedAt
+            let rhsDate = rhs.firstSeenAt ?? rhs.capturedAt
+            if lhsDate != rhsDate {
+                return lhsDate > rhsDate
+            }
+            let lhsSlot = lhs.slotIndex ?? Int.max
+            let rhsSlot = rhs.slotIndex ?? Int.max
+            if lhsSlot != rhsSlot {
+                return lhsSlot < rhsSlot
+            }
+            return lhs.id < rhs.id
+        }
+    }
+
+    private func loadPersistedCrashTimestamps() -> [String: TimeInterval] {
+        guard let raw = appDefaults.dictionary(forKey: Self.crashFirstSeenTimestampsKey) else {
+            return [:]
+        }
+        var result: [String: TimeInterval] = [:]
+        result.reserveCapacity(raw.count)
+        for (key, value) in raw {
+            if let ts = value as? TimeInterval {
+                result[key] = ts
+            } else if let num = value as? NSNumber {
+                result[key] = num.doubleValue
+            }
+        }
+        return result
     }
 
     public var shouldShowUpdateBanner: Bool {
