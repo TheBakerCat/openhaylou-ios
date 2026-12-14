@@ -11,7 +11,9 @@ public enum ConnectionSyncStatus: String, Sendable, Equatable {
     case reconnecting
     case syncing
     case connected
+    #if DEBUG
     case demo
+    #endif
 
     public var label: String {
         switch self {
@@ -20,7 +22,9 @@ public enum ConnectionSyncStatus: String, Sendable, Equatable {
         case .reconnecting: return "Reconnecting"
         case .syncing: return "Syncing"
         case .connected: return "Connected"
+        #if DEBUG
         case .demo: return "Preview"
+        #endif
         }
     }
 }
@@ -813,6 +817,7 @@ public struct CrashDumpSummary: Equatable, Sendable {
     public var crcValid: Bool
     public var uptimeMs: UInt32
     public var activeBankBase: UInt32
+    public var fingerprint: String
     public var summary: String
     public var formattedReport: String
 
@@ -822,6 +827,7 @@ public struct CrashDumpSummary: Equatable, Sendable {
         crcValid: Bool = false,
         uptimeMs: UInt32 = 0,
         activeBankBase: UInt32 = 0,
+        fingerprint: String = "",
         summary: String = "",
         formattedReport: String = ""
     ) {
@@ -830,6 +836,7 @@ public struct CrashDumpSummary: Equatable, Sendable {
         self.crcValid = crcValid
         self.uptimeMs = uptimeMs
         self.activeBankBase = activeBankBase
+        self.fingerprint = fingerprint
         self.summary = summary
         self.formattedReport = formattedReport
     }
@@ -851,6 +858,7 @@ public struct CrashDumpSummary: Equatable, Sendable {
             sec,
             crcValid ? "CRC verified" : "partial"
         )
+        let fingerprint = "\(uptimeMs)-\(activeBankBase)-\(reti)-\(rets)-\(psr)-\(lastLog)"
         let report = """
         # Phon Silent Crash Report
         uptime_ms: \(uptimeMs)
@@ -865,9 +873,70 @@ public struct CrashDumpSummary: Equatable, Sendable {
             crcValid: crcValid,
             uptimeMs: uptimeMs,
             activeBankBase: activeBankBase,
+            fingerprint: fingerprint,
             summary: summary,
             formattedReport: report
         )
+    }
+}
+
+// MARK: - Device Logs Viewer (0x35 Crash Dumps + 0x38 Runtime Log Ring)
+
+public enum DeviceLogFilter: String, CaseIterable, Identifiable, Sendable {
+    case all = "All"
+    case crash = "Crashes"
+    case runtime = "Runtime"
+
+    public var id: String { rawValue }
+}
+
+public enum DeviceLogSortOrder: String, CaseIterable, Identifiable, Sendable {
+    case newestFirst = "Newest First"
+    case oldestFirst = "Oldest First"
+
+    public var id: String { rawValue }
+}
+
+public enum DeviceLogEntryCategory: String, Sendable, Equatable {
+    case crash = "Crash"
+    case runtime = "Runtime"
+}
+
+public struct DeviceLogEntry: Identifiable, Equatable, Sendable {
+    public let id: String
+    public let capturedAt: Date
+    public let uptimeMs: UInt32?
+    public let category: DeviceLogEntryCategory
+    public let title: String
+    public let detail: String
+    public let formattedExport: String
+
+    public init(
+        id: String,
+        capturedAt: Date,
+        uptimeMs: UInt32? = nil,
+        category: DeviceLogEntryCategory,
+        title: String,
+        detail: String,
+        formattedExport: String
+    ) {
+        self.id = id
+        self.capturedAt = capturedAt
+        self.uptimeMs = uptimeMs
+        self.category = category
+        self.title = title
+        self.detail = detail
+        self.formattedExport = formattedExport
+    }
+
+    public var formattedUptime: String? {
+        guard let uptimeMs else { return nil }
+        let totalSec = uptimeMs / 1000
+        let ms = uptimeMs % 1000
+        let hours = totalSec / 3600
+        let mins = (totalSec % 3600) / 60
+        let secs = totalSec % 60
+        return String(format: "%02d:%02d:%02d.%03d", hours, mins, secs, ms)
     }
 }
 

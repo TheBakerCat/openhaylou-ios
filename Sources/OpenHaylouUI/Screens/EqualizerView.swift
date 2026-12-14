@@ -51,7 +51,7 @@ public struct EqualizerView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: OpenHaylouTheme.Spacing.xl) {
                 if isPhon {
-                    Picker("Sound mode", selection: $soundMode) {
+                    Picker("Sound mode", selection: $soundMode.animation(OpenHaylouTheme.panelAnimation)) {
                         ForEach(SoundMode.allCases) { mode in
                             Text(mode.rawValue).tag(mode)
                         }
@@ -61,30 +61,37 @@ public struct EqualizerView: View {
 
                 if isPhon && soundMode == .studio {
                     ProPeqStudioSectionView(store: store)
+                        .transition(.opacity.combined(with: .move(edge: .bottom)))
                 } else {
-                    if store.capabilities.supportsCustomEq10Band {
-                        customCurveStage
-                    }
+                    Group {
+                        if store.capabilities.supportsCustomEq10Band {
+                            customCurveStage
+                        }
 
-                    if store.capabilities.supportsBuiltInEq {
-                        builtInPresetsSection
-                    }
+                        if store.capabilities.supportsBuiltInEq {
+                            builtInPresetsSection
+                        }
 
-                    if store.capabilities.supportsSoundMarketEq {
-                        soundStylesSection
-                    }
+                        if store.capabilities.supportsSoundMarketEq {
+                            soundStylesSection
+                        }
 
-                    if store.capabilities.supportsCustomEq10Band {
-                        savedPresetsSection
+                        if store.capabilities.supportsCustomEq10Band {
+                            savedPresetsSection
+                        }
                     }
+                    .transition(.opacity.combined(with: .move(edge: .bottom)))
                 }
             }
+            .animation(OpenHaylouTheme.panelAnimation, value: soundMode)
             .padding(OpenHaylouTheme.Spacing.lg)
             .frame(maxWidth: 760)
             .frame(maxWidth: .infinity)
         }
         .onChange(of: store.firmwareFlavor) { _, newFlavor in
-            soundMode = (newFlavor == .phon) ? .studio : .quick
+            withAnimation(OpenHaylouTheme.panelAnimation) {
+                soundMode = (newFlavor == .phon) ? .studio : .quick
+            }
         }
         .background(OpenHaylouTheme.pageBackground)
         .navigationTitle("Sound")
@@ -183,40 +190,59 @@ public struct EqualizerView: View {
         }
     }
 
+    private var activeBuiltInBadge: String {
+        if case .builtIn(let preset) = store.eqSelection {
+            return preset.title
+        }
+        return "\(availableBuiltInPresets.count) presets"
+    }
+
+    private var activeSoundStyleBadge: String {
+        if case .soundMarket(let style) = store.eqSelection {
+            return style.title
+        }
+        return "4 styles"
+    }
+
+    private var savedPresetsBadge: String {
+        store.savedCustomProfiles.isEmpty ? "Empty" : "\(store.savedCustomProfiles.count) saved"
+    }
+
     @ViewBuilder
     private var builtInPresetsSection: some View {
-        VStack(alignment: .leading, spacing: OpenHaylouTheme.Spacing.xs) {
-            OpenHaylouSectionHeader("Presets")
-
-            OpenHaylouCard(padding: OpenHaylouTheme.Spacing.md) {
-                let presets = availableBuiltInPresets
-                VStack(spacing: OpenHaylouTheme.Spacing.sm) {
-                    ForEach(Array(presets.enumerated()), id: \.element.id) { idx, preset in
-                        let isSelected = (store.eqSelection == .builtIn(preset))
-                        Button {
-                            Task { await store.selectBuiltInPreset(preset) }
-                        } label: {
-                            HStack(spacing: OpenHaylouTheme.Spacing.sm) {
-                                AlignedRowLabel(
-                                    symbol: preset.symbolName,
-                                    title: preset.title
-                                )
-                                Spacer()
-                                if isSelected {
-                                    Image(systemName: "checkmark")
-                                        .font(.subheadline.weight(.semibold))
-                                        .foregroundStyle(OpenHaylouTheme.accent)
-                                }
+        CollapsibleGlassCard(
+            title: "Presets",
+            symbol: "waveform",
+            statusBadge: activeBuiltInBadge,
+            isExpanded: !store.capabilities.supportsCustomEq10Band
+        ) {
+            let presets = availableBuiltInPresets
+            VStack(spacing: OpenHaylouTheme.Spacing.sm) {
+                ForEach(Array(presets.enumerated()), id: \.element.id) { idx, preset in
+                    let isSelected = (store.eqSelection == .builtIn(preset))
+                    Button {
+                        Task { await store.selectBuiltInPreset(preset) }
+                    } label: {
+                        HStack(spacing: OpenHaylouTheme.Spacing.sm) {
+                            AlignedRowLabel(
+                                symbol: preset.symbolName,
+                                title: preset.title
+                            )
+                            Spacer()
+                            if isSelected {
+                                Image(systemName: "checkmark")
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundStyle(OpenHaylouTheme.accent)
                             }
-                            .padding(.vertical, 2)
-                            .contentShape(Rectangle())
                         }
-                        .buttonStyle(.plain)
-                        .accessibilityAddTraits(isSelected ? [.isSelected, .isButton] : .isButton)
+                        .padding(.vertical, 2)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityAddTraits(isSelected ? [.isSelected, .isButton] : .isButton)
 
-                        if idx < presets.count - 1 {
-                            Divider()
-                        }
+                    if idx < presets.count - 1 {
+                        Divider()
                     }
                 }
             }
@@ -225,9 +251,12 @@ public struct EqualizerView: View {
 
     @ViewBuilder
     private var soundStylesSection: some View {
-        VStack(alignment: .leading, spacing: OpenHaylouTheme.Spacing.xs) {
-            OpenHaylouSectionHeader("Sound Styles")
-
+        CollapsibleGlassCard(
+            title: "Sound Styles",
+            symbol: "sparkles",
+            statusBadge: activeSoundStyleBadge,
+            isExpanded: false
+        ) {
             LazyVGrid(
                 columns: [
                     GridItem(.flexible(), spacing: OpenHaylouTheme.Spacing.sm),
@@ -258,7 +287,10 @@ public struct EqualizerView: View {
                         }
                         .padding(OpenHaylouTheme.Spacing.md)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                        .liquidGlassSurface(cornerRadius: OpenHaylouTheme.Radius.card, interactive: true)
+                        .background(
+                            OpenHaylouTheme.raisedSurface,
+                            in: RoundedRectangle(cornerRadius: OpenHaylouTheme.Radius.control, style: .continuous)
+                        )
                     }
                     .buttonStyle(.plain)
                     .accessibilityAddTraits(isSelected ? [.isSelected, .isButton] : .isButton)
@@ -269,55 +301,56 @@ public struct EqualizerView: View {
 
     @ViewBuilder
     private var savedPresetsSection: some View {
-        VStack(alignment: .leading, spacing: OpenHaylouTheme.Spacing.xs) {
-            OpenHaylouSectionHeader("My Presets")
-
-            OpenHaylouCard(padding: OpenHaylouTheme.Spacing.md) {
-                if store.savedCustomProfiles.isEmpty {
-                    AlignedRowLabel(
-                        symbol: "slider.vertical.3",
-                        title: "No Saved Presets",
-                        subtitle: "Shape the curve above and tap Save"
-                    )
-                } else {
-                    VStack(spacing: OpenHaylouTheme.Spacing.sm) {
-                        ForEach(Array(store.savedCustomProfiles.enumerated()), id: \.element.id) { idx, profile in
-                            let isSelected = (store.eqSelection == .custom(profile.id))
-                            HStack(spacing: OpenHaylouTheme.Spacing.sm) {
-                                Button {
-                                    Task { await store.applySavedCustomProfile(profile) }
-                                } label: {
-                                    HStack {
-                                        AlignedRowLabel(
-                                            symbol: "waveform.circle",
-                                            title: profile.name
-                                        )
-                                        Spacer()
-                                        if isSelected {
-                                            Image(systemName: "checkmark")
-                                                .font(.subheadline.weight(.semibold))
-                                                .foregroundStyle(OpenHaylouTheme.accent)
-                                        }
+        CollapsibleGlassCard(
+            title: "My Presets",
+            symbol: "slider.vertical.3",
+            statusBadge: savedPresetsBadge,
+            isExpanded: false
+        ) {
+            if store.savedCustomProfiles.isEmpty {
+                AlignedRowLabel(
+                    symbol: "slider.vertical.3",
+                    title: "No Saved Presets",
+                    subtitle: "Shape the curve above and tap Save"
+                )
+            } else {
+                VStack(spacing: OpenHaylouTheme.Spacing.sm) {
+                    ForEach(Array(store.savedCustomProfiles.enumerated()), id: \.element.id) { idx, profile in
+                        let isSelected = (store.eqSelection == .custom(profile.id))
+                        HStack(spacing: OpenHaylouTheme.Spacing.sm) {
+                            Button {
+                                Task { await store.applySavedCustomProfile(profile) }
+                            } label: {
+                                HStack {
+                                    AlignedRowLabel(
+                                        symbol: "waveform.circle",
+                                        title: profile.name
+                                    )
+                                    Spacer()
+                                    if isSelected {
+                                        Image(systemName: "checkmark")
+                                            .font(.subheadline.weight(.semibold))
+                                            .foregroundStyle(OpenHaylouTheme.accent)
                                     }
-                                    .contentShape(Rectangle())
                                 }
-                                .buttonStyle(.plain)
-
-                                Button(role: .destructive) {
-                                    Task { await store.deleteCustomProfile(id: profile.id) }
-                                } label: {
-                                    Image(systemName: "trash")
-                                        .font(.system(size: 15, weight: .regular))
-                                        .foregroundStyle(.secondary)
-                                        .frame(width: 28, height: 28)
-                                }
-                                .buttonStyle(.plain)
-                                .accessibilityLabel("Delete \(profile.name)")
+                                .contentShape(Rectangle())
                             }
+                            .buttonStyle(.plain)
 
-                            if idx < store.savedCustomProfiles.count - 1 {
-                                Divider()
+                            Button(role: .destructive) {
+                                Task { await store.deleteCustomProfile(id: profile.id) }
+                            } label: {
+                                Image(systemName: "trash")
+                                    .font(.system(size: 15, weight: .regular))
+                                    .foregroundStyle(.secondary)
+                                    .frame(width: 28, height: 28)
                             }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("Delete \(profile.name)")
+                        }
+
+                        if idx < store.savedCustomProfiles.count - 1 {
+                            Divider()
                         }
                     }
                 }

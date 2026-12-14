@@ -310,7 +310,10 @@ public struct LiveStatusDotBadge: View {
 
     private var dotColor: Color {
         switch status {
-        case .connected, .demo: return OpenHaylouTheme.positive
+        case .connected: return OpenHaylouTheme.positive
+        #if DEBUG
+        case .demo: return OpenHaylouTheme.positive
+        #endif
         case .connecting, .reconnecting, .syncing: return OpenHaylouTheme.caution
         case .disconnected: return OpenHaylouTheme.negative
         }
@@ -331,7 +334,7 @@ public struct LiveStatusDotBadge: View {
     }
 }
 
-/// Non-intrusive Liquid Glass recovery banner when a silent crash dump is detected.
+/// High-contrast recovery banner when a silent crash dump is detected.
 public struct CrashDumpNoticeBanner: View {
     public let crash: CrashDumpSummary
     public let onDismiss: () -> Void
@@ -343,12 +346,13 @@ public struct CrashDumpNoticeBanner: View {
 
     public var body: some View {
         HStack(spacing: OpenHaylouTheme.Spacing.sm) {
-            Circle()
-                .fill(OpenHaylouTheme.caution)
-                .frame(width: 7, height: 7)
+            Image(systemName: "exclamationmark.triangle.fill")
+                .font(.system(size: 16, weight: .semibold))
+                .foregroundStyle(OpenHaylouTheme.negative)
+                .accessibilityHidden(true)
 
             Text(crash.summary)
-                .font(.footnote)
+                .font(.footnote.weight(.medium))
                 .foregroundStyle(.primary)
                 .lineLimit(2)
 
@@ -360,21 +364,132 @@ public struct CrashDumpNoticeBanner: View {
                 message: Text("Diagnostic report exported from Haylou Audio")
             ) {
                 Text("Export")
-                    .font(.caption.weight(.medium))
-                    .foregroundStyle(OpenHaylouTheme.accent)
-                    .padding(.horizontal, 10)
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 12)
                     .padding(.vertical, 6)
-                    .liquidGlassCapsule(isSelected: true, interactive: true)
+                    .background(OpenHaylouTheme.negative, in: Capsule())
             }
             .buttonStyle(.plain)
 
-            Button("Dismiss", action: onDismiss)
-                .font(.caption.weight(.medium))
-                .foregroundStyle(.secondary)
-                .buttonStyle(.plain)
+            Button(action: onDismiss) {
+                Text("Dismiss")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.primary)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
+                    .background(OpenHaylouTheme.cardSurface, in: Capsule())
+                    .overlay(
+                        Capsule()
+                            .strokeBorder(OpenHaylouTheme.hairline, lineWidth: 0.5)
+                    )
+            }
+            .buttonStyle(.plain)
         }
         .padding(.horizontal, OpenHaylouTheme.Spacing.md)
         .padding(.vertical, OpenHaylouTheme.Spacing.sm)
-        .liquidGlassSurface(cornerRadius: OpenHaylouTheme.Radius.card, interactive: false)
+        .background {
+            RoundedRectangle(cornerRadius: OpenHaylouTheme.Radius.card, style: .continuous)
+                .fill(OpenHaylouTheme.cardSurface)
+                .overlay(
+                    RoundedRectangle(cornerRadius: OpenHaylouTheme.Radius.card, style: .continuous)
+                        .fill(OpenHaylouTheme.negative.opacity(0.14))
+                )
+        }
+        .overlay(
+            RoundedRectangle(cornerRadius: OpenHaylouTheme.Radius.card, style: .continuous)
+                .strokeBorder(OpenHaylouTheme.negative.opacity(0.45), lineWidth: 1)
+        )
+        .shadow(color: Color.black.opacity(0.08), radius: 10, x: 0, y: 4)
+    }
+}
+
+/// High-contrast dismissible banner when an app or firmware update is available on GitHub Releases.
+public struct UpdateNoticeBanner: View {
+    public let summary: AvailableUpdatesSummary
+    public let onReview: () -> Void
+    public let onDismiss: () -> Void
+
+    public init(
+        summary: AvailableUpdatesSummary,
+        onReview: @escaping () -> Void,
+        onDismiss: @escaping () -> Void
+    ) {
+        self.summary = summary
+        self.onReview = onReview
+        self.onDismiss = onDismiss
+    }
+
+    private var subtitle: String {
+        switch (summary.appRelease, summary.firmwareRelease) {
+        case (let app?, let fw?):
+            return "App \(app.tagName) and Firmware \(fw.tagName)"
+        case (let app?, nil):
+            return "App \(app.tagName) is available"
+        case (nil, let fw?):
+            return "Firmware \(fw.tagName) is ready"
+        case (nil, nil):
+            return "Update available"
+        }
+    }
+
+    public var body: some View {
+        HStack(spacing: OpenHaylouTheme.Spacing.sm) {
+            Image(systemName: "arrow.down.circle.fill")
+                .font(.system(size: 16, weight: .semibold))
+                .foregroundStyle(OpenHaylouTheme.accent)
+                .accessibilityHidden(true)
+
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Update Available")
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(.primary)
+                Text(subtitle)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+
+            Spacer(minLength: OpenHaylouTheme.Spacing.xs)
+
+            Button(action: onReview) {
+                Text("Review")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 6)
+                    .background(OpenHaylouTheme.accent, in: Capsule())
+            }
+            .buttonStyle(.plain)
+
+            Button(action: onDismiss) {
+                Text("Dismiss")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.primary)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
+                    .background(OpenHaylouTheme.cardSurface, in: Capsule())
+                    .overlay(
+                        Capsule()
+                            .strokeBorder(OpenHaylouTheme.hairline, lineWidth: 0.5)
+                    )
+            }
+            .buttonStyle(.plain)
+        }
+        .padding(.horizontal, OpenHaylouTheme.Spacing.md)
+        .padding(.vertical, OpenHaylouTheme.Spacing.sm)
+        .background {
+            RoundedRectangle(cornerRadius: OpenHaylouTheme.Radius.card, style: .continuous)
+                .fill(OpenHaylouTheme.cardSurface)
+                .overlay(
+                    RoundedRectangle(cornerRadius: OpenHaylouTheme.Radius.card, style: .continuous)
+                        .fill(OpenHaylouTheme.accent.opacity(0.10))
+                )
+        }
+        .overlay(
+            RoundedRectangle(cornerRadius: OpenHaylouTheme.Radius.card, style: .continuous)
+                .strokeBorder(OpenHaylouTheme.accent.opacity(0.35), lineWidth: 1)
+        )
+        .shadow(color: Color.black.opacity(0.08), radius: 10, x: 0, y: 4)
     }
 }

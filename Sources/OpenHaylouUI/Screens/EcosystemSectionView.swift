@@ -42,9 +42,17 @@ public struct EcosystemSectionView: View {
 
     private var multipointCard: some View {
         let mp = store.multipointSettings
-        return VStack(alignment: .leading, spacing: OpenHaylouTheme.Spacing.xs) {
-            OpenHaylouSectionHeader("Dual-Device Multipoint")
+        let connectedCount = mp.hosts.filter(\.connected).count
+        let badge = mp.enabled
+            ? (connectedCount > 0 ? "\(connectedCount) connected" : "On")
+            : "Off"
 
+        return CollapsibleGlassCard(
+            title: "Dual-Device Multipoint",
+            symbol: "laptopcomputer.and.iphone",
+            statusBadge: badge,
+            isExpanded: false
+        ) {
             VStack(alignment: .leading, spacing: OpenHaylouTheme.Spacing.md) {
                 Toggle(isOn: Binding(
                     get: { mp.enabled },
@@ -127,8 +135,6 @@ public struct EcosystemSectionView: View {
                     }
                 }
             }
-            .padding(OpenHaylouTheme.Spacing.md)
-            .liquidGlassSurface(cornerRadius: OpenHaylouTheme.Radius.card)
         }
     }
 
@@ -143,9 +149,19 @@ public struct EcosystemSectionView: View {
 
     private var pairingProtocolsCard: some View {
         let pp = store.pairingProtoSettings
-        return VStack(alignment: .leading, spacing: OpenHaylouTheme.Spacing.xs) {
-            OpenHaylouSectionHeader("Fast Pair & Swift Pair")
+        let badge: String = switch (pp.swiftPairEnabled, pp.fastPairEnabled) {
+        case (true, true): "Swift & Fast"
+        case (true, false): "Swift Pair"
+        case (false, true): "Fast Pair"
+        case (false, false): "Off"
+        }
 
+        return CollapsibleGlassCard(
+            title: "Fast Pair & Swift Pair",
+            symbol: "bolt.horizontal.circle",
+            statusBadge: badge,
+            isExpanded: false
+        ) {
             VStack(alignment: .leading, spacing: OpenHaylouTheme.Spacing.md) {
                 Toggle(isOn: Binding(
                     get: { pp.swiftPairEnabled },
@@ -310,8 +326,6 @@ public struct EcosystemSectionView: View {
                     }
                 }
             }
-            .padding(OpenHaylouTheme.Spacing.md)
-            .liquidGlassSurface(cornerRadius: OpenHaylouTheme.Radius.card)
         }
     }
 
@@ -319,9 +333,21 @@ public struct EcosystemSectionView: View {
 
     private var findMyAndBeaconsCard: some View {
         let fm = store.findMySettings
-        return VStack(alignment: .leading, spacing: OpenHaylouTheme.Spacing.xs) {
-            OpenHaylouSectionHeader("Find-My & Offline Beacons")
+        let badge: String
+        if fm.sirenActive {
+            badge = "Siren Active"
+        } else if fm.appleHaystackEnabled || fm.googleFmdnEnabled {
+            badge = "Beacons On"
+        } else {
+            badge = "Off"
+        }
 
+        return CollapsibleGlassCard(
+            title: "Find-My & Offline Beacons",
+            symbol: "location.circle",
+            statusBadge: badge,
+            isExpanded: false
+        ) {
             VStack(alignment: .leading, spacing: OpenHaylouTheme.Spacing.md) {
                 HStack(spacing: 12) {
                     Button {
@@ -441,8 +467,6 @@ public struct EcosystemSectionView: View {
                     draft: $googleKeyDraft
                 )
             }
-            .padding(OpenHaylouTheme.Spacing.md)
-            .liquidGlassSurface(cornerRadius: OpenHaylouTheme.Radius.card)
         }
     }
 

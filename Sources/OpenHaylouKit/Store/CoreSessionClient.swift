@@ -233,6 +233,7 @@ public final class CPhonCoreClient: OpenHaylouCoreClient, @unchecked Sendable {
     private var phonFitCompEnabled: Bool = true
     private var phonFitMaxBoostDbX10: Int = 40
     private var phonLastWearDetection: Bool = true
+    private var phonBuildInfo: PhonBuildInfo?
 
     private var lastSpatialModeRaw: UInt8 = UInt8(PHON_SPATIAL_OFF.rawValue)
     private var lastSpatialSceneRaw: UInt8 = UInt8(PHON_SCENE_MUSIC.rawValue)
@@ -297,6 +298,7 @@ public final class CPhonCoreClient: OpenHaylouCoreClient, @unchecked Sendable {
 
     // MARK: - Connection Lifecycle
 
+    #if DEBUG
     public func connectSimulatedS40() async throws -> CoreSessionSnapshot {
         try await connectSimulatedModel(modelId: UInt16(PHON_MODEL_S40.rawValue))
     }
@@ -330,6 +332,7 @@ public final class CPhonCoreClient: OpenHaylouCoreClient, @unchecked Sendable {
             return try self.readSnapshotLocked(client: client)
         }
     }
+    #endif
 
     public func attachPlatformTransport(
         _ transport: OpenHaylouPlatformTransport,
@@ -438,6 +441,7 @@ public final class CPhonCoreClient: OpenHaylouCoreClient, @unchecked Sendable {
         }
     }
 
+    #if DEBUG
     public func connectSimulatedPhon() async throws -> CoreSessionSnapshot {
         try await runOnWorker {
             self.teardownHandlesLocked()
@@ -467,6 +471,7 @@ public final class CPhonCoreClient: OpenHaylouCoreClient, @unchecked Sendable {
             )
         }
     }
+    #endif
 
     public func attachPhonTransport(
         _ transport: OpenHaylouPlatformTransport,
@@ -591,6 +596,7 @@ public final class CPhonCoreClient: OpenHaylouCoreClient, @unchecked Sendable {
         }
     }
 
+    #if DEBUG
     // MARK: - Simulated Hardware Triggers (for Unit Tests)
 
     public func triggerSimulatedAncHardwareButton() async throws -> CoreSessionSnapshot {
@@ -618,6 +624,7 @@ public final class CPhonCoreClient: OpenHaylouCoreClient, @unchecked Sendable {
             return try self.readSnapshotLocked(client: client)
         }
     }
+    #endif
 
     // MARK: - Listening Mode & Ambient
 
@@ -985,6 +992,12 @@ public final class CPhonCoreClient: OpenHaylouCoreClient, @unchecked Sendable {
         )
         return try await runClientMutation { client in
             phon_openhaylou_client_set_touch_gesture(client, mapping)
+        }
+    }
+
+    public func setTouchSleepMode(_ enabled: Bool) async throws -> CoreSessionSnapshot {
+        try await runClientMutation { client in
+            phon_openhaylou_client_set_touch_sleep_mode(client, enabled)
         }
     }
 
@@ -1449,6 +1462,17 @@ public final class CPhonCoreClient: OpenHaylouCoreClient, @unchecked Sendable {
             if hydrated.has_smart_anc_telemetry {
                 phonLastSmartAncTelemetry = Self.fromCSmartAncTelemetry(hydrated.smart_anc_telemetry)
             }
+            if hydrated.has_build_info {
+                phonBuildInfo = Self.fromCBuildInfo(hydrated.build_info)
+            }
+        }
+        if handleLock.withLock({ phonBuildInfo == nil }),
+           (capsInfo.featureFlags & UInt64(PHON_CAP_FEAT_BUILD_INFO)) != 0 {
+            var cBuild = phon_build_info_t()
+            if phon_gatt_get_build_info(client, &cBuild, 2500, &devStatus) == Int32(PHON_OK.rawValue) {
+                let mappedBuild = Self.fromCBuildInfo(cBuild)
+                handleLock.withLock { phonBuildInfo = mappedBuild }
+            }
         }
         if (capsInfo.featureFlags & UInt64(PHON_CAP_FEAT_FIT_SEAL_CALIB)) != 0 {
             var cmd = phon_fit_calib_command_t(
@@ -1629,10 +1653,17 @@ public final class CPhonCoreClient: OpenHaylouCoreClient, @unchecked Sendable {
             handleLock.withLock { phonLastWearDetection = wearEn }
         }
         var cSnap = phon_session_snapshot_t()
-        if phon_gatt_get_snapshot(client, &cSnap) == Int32(PHON_OK.rawValue), cSnap.has_device_name {
-            let hwName = Self.stringFromCTuple(cSnap.device_name)
-            if !hwName.isEmpty {
-                handleLock.withLock { phonDeviceName = hwName }
+        if phon_gatt_get_snapshot(client, &cSnap) == Int32(PHON_OK.rawValue) {
+            handleLock.withLock {
+                if cSnap.has_device_name {
+                    let hwName = Self.stringFromCTuple(cSnap.device_name)
+                    if !hwName.isEmpty {
+                        phonDeviceName = hwName
+                    }
+                }
+                if cSnap.has_build_info {
+                    phonBuildInfo = Self.fromCBuildInfo(cSnap.build_info)
+                }
             }
         }
         return mapPhonDeviceStateToSnapshotLocked(st: st)
@@ -1659,12 +1690,15 @@ public final class CPhonCoreClient: OpenHaylouCoreClient, @unchecked Sendable {
             if cSnap.has_smart_anc_telemetry {
                 phonLastSmartAncTelemetry = Self.fromCSmartAncTelemetry(cSnap.smart_anc_telemetry)
             }
+            if cSnap.has_build_info {
+                phonBuildInfo = Self.fromCBuildInfo(cSnap.build_info)
+            }
         }
         return mapPhonDeviceStateToSnapshotLocked(st: cSnap.device_state)
     }
 
     private func mapPhonDeviceStateToSnapshotLocked(st: phon_device_state_t) -> CoreSessionSnapshot {
-        let (capsOpt, devName, cues, lastBands, smartCfg, smartTelem, fitRes, fitCompEn, fitMaxBoost, wearDet) = handleLock.withLock {
+        let (capsOpt, devName, cues, lastBands, smartCfg, smartTelem, fitRes, fitCompEn, fitMaxBoost, wearDet, buildInfo, modelId) = handleLock.withLock {
             (
                 phonActiveCaps,
                 phonDeviceName,
@@ -1675,7 +1709,9 @@ public final class CPhonCoreClient: OpenHaylouCoreClient, @unchecked Sendable {
                 phonLastFitCalib,
                 phonFitCompEnabled,
                 phonFitMaxBoostDbX10,
-                phonLastWearDetection
+                phonLastWearDetection,
+                phonBuildInfo,
+                phonModelId
             )
         }
         let f = capsOpt?.featureFlags ?? 0
@@ -1694,6 +1730,7 @@ public final class CPhonCoreClient: OpenHaylouCoreClient, @unchecked Sendable {
             supportsMultipoint: (f & UInt64(PHON_CAP_FEAT_MULTIPOINT)) != 0,
             supportsLdac: (codecs & UInt8(PHON_CODEC_MASK_LDAC)) != 0,
             supportsTouchGestures: false,
+            supportsTouchSleepMode: false,
             supportsFindMyDevice: false,
             supportsRename: (f & UInt64(PHON_CAP_FEAT_DEVICE_RENAME)) != 0,
             supportsFactoryReset: false,
@@ -1715,17 +1752,53 @@ public final class CPhonCoreClient: OpenHaylouCoreClient, @unchecked Sendable {
             supportsAntiShockDrc: (f & UInt64(PHON_CAP_FEAT_ANTI_SHOCK_DRC)) != 0,
             supportsHumNotchTracker: (f & UInt64(PHON_CAP_FEAT_HUM_NOTCH_TRACKER)) != 0,
             supportsSpeakToChat: (f & UInt64(PHON_CAP_FEAT_SPEAK_TO_CHAT)) != 0,
-            supportsTransparencyProfiles: (f & UInt64(PHON_CAP_FEAT_TRANSPARENCY_PROFILES)) != 0
+            supportsTransparencyProfiles: (f & UInt64(PHON_CAP_FEAT_TRANSPARENCY_PROFILES)) != 0,
+            supportsBuildInfo: (f & UInt64(PHON_CAP_FEAT_BUILD_INFO)) != 0,
+            supportsBankSwitch: (f & UInt64(PHON_CAP_FEAT_BANK_SWITCH)) != 0,
+            supportsDeviceLogs: (f & UInt64(PHON_CAP_FEAT_DEVICE_LOGS)) != 0
         )
 
-        let fwVer = "\(st.firmware_version.0).\(st.firmware_version.1).\(st.firmware_version.2)"
+        var profile = phon_device_profile_t()
+        let resolvedModelId = capsOpt?.modelId ?? modelId
+        let hasProfile = phon_registry_find_by_model(resolvedModelId, &profile) == Int32(PHON_OK.rawValue)
+        let profileDisplayName = hasProfile ? Self.stringFromCTuple(profile.display_name) : ""
+        let profileModelCode = hasProfile ? Self.stringFromCTuple(profile.project_name) : ""
+        let resolvedPid: UInt16 = (hasProfile && profile.pid != 0) ? profile.pid : 0x0022
+        let resolvedFormFactor: DeviceFormFactor = hasProfile ? Self.mapProfileFormFactor(profile) : .headset
+
+        let resolvedModelName: String
+        if let bi = buildInfo, !bi.modelName.isEmpty {
+            resolvedModelName = bi.modelName
+        } else if !profileDisplayName.isEmpty {
+            resolvedModelName = profileDisplayName
+        } else {
+            resolvedModelName = "Haylou Audio"
+        }
+
+        let resolvedBank: Int = (st.active_bank == 1 || st.active_bank == 2)
+            ? Int(st.active_bank)
+            : (buildInfo?.activeBank ?? Int(st.active_bank))
+        var resolvedBuildInfo = buildInfo
+        if resolvedBuildInfo != nil && (st.active_bank == 1 || st.active_bank == 2) {
+            resolvedBuildInfo?.activeBank = resolvedBank
+        }
+
+        let fwVer: String
+        if let bi = resolvedBuildInfo, !bi.versionString.isEmpty {
+            fwVer = bi.formattedVersion
+        } else if st.firmware_version.0 != 0 || st.firmware_version.1 != 0 || st.firmware_version.2 != 0 {
+            fwVer = "\(st.firmware_version.0).\(st.firmware_version.1).\(st.firmware_version.2)"
+        } else {
+            fwVer = "Unknown"
+        }
+
         let hwRev = "Phon r\(capsOpt?.hwRev ?? 1)"
         let identity = DeviceIdentity(
             bluetoothName: devName,
-            modelDisplayName: "Haylou S40 (Phon)",
-            modelCode: "S40",
-            pid: 0x0022,
-            formFactor: .headset,
+            modelDisplayName: resolvedModelName,
+            modelCode: profileModelCode.isEmpty ? "Phon" : profileModelCode,
+            pid: resolvedPid,
+            formFactor: resolvedFormFactor,
             hardwareVersion: hwRev,
             firmwareVersion: fwVer,
             chipFamily: "JL708N Phon",
@@ -1769,14 +1842,16 @@ public final class CPhonCoreClient: OpenHaylouCoreClient, @unchecked Sendable {
             customBands: eqBands,
             ldacEnabled: audioMode == .classicLdac,
             wearDetectionEnabled: wearDet,
+            gestures: [],
             firmwareFlavor: .phon,
             phonCapabilities: capsOpt,
+            phonBuildInfo: resolvedBuildInfo,
             phonAudioMode: audioMode,
             phonCodec: activeCodec,
             phonSampleRateHz: Int(st.sample_rate_hz),
             phonChargingFlags: st.charging_flags,
             phonCueSettings: cues,
-            phonActiveBank: Int(st.active_bank),
+            phonActiveBank: resolvedBank,
             phonBatteryMv: Int(st.battery_mv),
             phonAuracastState: Int(st.auracast_state),
             phonBroadcastId: st.broadcast_id,
@@ -1897,6 +1972,7 @@ public final class CPhonCoreClient: OpenHaylouCoreClient, @unchecked Sendable {
             phonFitCompEnabled = true
             phonFitMaxBoostDbX10 = 40
             phonLastWearDetection = true
+            phonBuildInfo = nil
             return current
         }
 
@@ -1966,7 +2042,7 @@ public final class CPhonCoreClient: OpenHaylouCoreClient, @unchecked Sendable {
             pid: state.pid == 0 ? 0x0022 : state.pid,
             formFactor: formFactor,
             hardwareVersion: hwVer.isEmpty ? "1.0" : hwVer,
-            firmwareVersion: fwVer.isEmpty ? "1.0.3.0" : fwVer,
+            firmwareVersion: fwVer.isEmpty ? "Unknown" : fwVer,
             chipFamily: "Haylou",
             protocolVersion: state.comm_protocol_version,
             redactedAddress: PiiRedactor.redactedMac
@@ -2061,15 +2137,18 @@ public final class CPhonCoreClient: OpenHaylouCoreClient, @unchecked Sendable {
             state.gestures.4, state.gestures.5, state.gestures.6, state.gestures.7
         ]
         let gCount = min(Int(state.gesture_count), rawGestures.count)
-        var gestures = GestureBinding.s40Defaults
-        if gCount > 0 {
-            for idx in 0..<gCount {
-                let g = rawGestures[idx]
-                let side: EarSide = g.right_side ? .right : .left
-                if let trig = fromCTrigger(g.trigger) {
-                    let act = fromCAction(g.action)
-                    if let existingIdx = gestures.firstIndex(where: { $0.side == side && $0.trigger == trig }) {
-                        gestures[existingIdx].action = act
+        var gestures: [GestureBinding] = []
+        if capabilities.supportsTouchGestures {
+            gestures = GestureBinding.emptyTouchTemplate
+            if gCount > 0 {
+                for idx in 0..<gCount {
+                    let g = rawGestures[idx]
+                    let side: EarSide = g.right_side ? .right : .left
+                    if let trig = fromCTrigger(g.trigger) {
+                        let act = fromCAction(g.action)
+                        if let existingIdx = gestures.firstIndex(where: { $0.side == side && $0.trigger == trig }) {
+                            gestures[existingIdx].action = act
+                        }
                     }
                 }
             }
@@ -2093,7 +2172,8 @@ public final class CPhonCoreClient: OpenHaylouCoreClient, @unchecked Sendable {
             wearDetectionEnabled: state.wear_detection_enabled,
             autoOffTimer: autoOff,
             isFindingDevice: state.find_my_ringing,
-            gestures: gestures
+            gestures: gestures,
+            touchSleepModeEnabled: state.touch_sleep_mode_enabled
         )
     }
 
@@ -2127,6 +2207,7 @@ public final class CPhonCoreClient: OpenHaylouCoreClient, @unchecked Sendable {
             supportsMultipoint: c.supports_multipoint,
             supportsLdac: c.supports_ldac,
             supportsTouchGestures: c.supports_touch_gestures,
+            supportsTouchSleepMode: c.supports_touch_sleep_mode,
             supportsFindMyDevice: c.supports_find_device,
             supportsRename: c.supports_bluetooth_rename,
             supportsFactoryReset: c.supports_factory_reset,
@@ -2152,16 +2233,18 @@ public final class CPhonCoreClient: OpenHaylouCoreClient, @unchecked Sendable {
         }
     }
 
-    private static func toCTrigger(_ trigger: GestureTrigger) -> UInt8 {
+    public static func toCTrigger(_ trigger: GestureTrigger) -> UInt8 {
         switch trigger {
+        case .singleTap: return UInt8(PHON_OH_GESTURE_SINGLE_TAP.rawValue)
         case .doubleTap: return UInt8(PHON_OH_GESTURE_DOUBLE_TAP.rawValue)
         case .tripleTap: return UInt8(PHON_OH_GESTURE_TRIPLE_TAP.rawValue)
         case .longPress: return UInt8(PHON_OH_GESTURE_LONG_PRESS.rawValue)
         }
     }
 
-    private static func fromCTrigger(_ raw: UInt8) -> GestureTrigger? {
+    public static func fromCTrigger(_ raw: UInt8) -> GestureTrigger? {
         switch UInt32(raw) {
+        case PHON_OH_GESTURE_SINGLE_TAP.rawValue: return .singleTap
         case PHON_OH_GESTURE_DOUBLE_TAP.rawValue: return .doubleTap
         case PHON_OH_GESTURE_TRIPLE_TAP.rawValue: return .tripleTap
         case PHON_OH_GESTURE_LONG_PRESS.rawValue: return .longPress
@@ -2169,26 +2252,31 @@ public final class CPhonCoreClient: OpenHaylouCoreClient, @unchecked Sendable {
         }
     }
 
-    private static func toCAction(_ action: GestureAction) -> UInt8 {
+    public static func toCAction(_ action: GestureAction) -> UInt8 {
         switch action {
-        case .playPause: return UInt8(PHON_ACTION_PLAY_PAUSE.rawValue)
-        case .nextTrack: return UInt8(PHON_ACTION_NEXT_TRACK.rawValue)
-        case .previousTrack: return UInt8(PHON_ACTION_PREV_TRACK.rawValue)
-        case .cycleListeningMode: return UInt8(PHON_ACTION_CYCLE_ANC.rawValue)
         case .voiceAssistant: return UInt8(PHON_ACTION_VOICE_ASSISTANT.rawValue)
+        case .playPause: return UInt8(PHON_ACTION_PLAY_PAUSE.rawValue)
+        case .previousTrack: return UInt8(PHON_ACTION_PREV_TRACK.rawValue)
+        case .nextTrack: return UInt8(PHON_ACTION_NEXT_TRACK.rawValue)
+        case .volumeUp: return UInt8(PHON_ACTION_VOL_UP.rawValue)
+        case .volumeDown: return UInt8(PHON_ACTION_VOL_DOWN.rawValue)
+        case .cycleListeningMode: return UInt8(PHON_ACTION_CYCLE_ANC.rawValue)
         case .gameModeToggle: return UInt8(PHON_ACTION_TOGGLE_GAME_MODE.rawValue)
         case .none: return UInt8(PHON_ACTION_NONE.rawValue)
         }
     }
 
-    private static func fromCAction(_ raw: UInt8) -> GestureAction {
+    public static func fromCAction(_ raw: UInt8) -> GestureAction {
         switch UInt32(raw) {
-        case PHON_ACTION_PLAY_PAUSE.rawValue: return .playPause
-        case PHON_ACTION_NEXT_TRACK.rawValue: return .nextTrack
-        case PHON_ACTION_PREV_TRACK.rawValue: return .previousTrack
-        case PHON_ACTION_CYCLE_ANC.rawValue: return .cycleListeningMode
         case PHON_ACTION_VOICE_ASSISTANT.rawValue: return .voiceAssistant
+        case PHON_ACTION_PLAY_PAUSE.rawValue: return .playPause
+        case PHON_ACTION_PREV_TRACK.rawValue: return .previousTrack
+        case PHON_ACTION_NEXT_TRACK.rawValue: return .nextTrack
+        case PHON_ACTION_VOL_UP.rawValue: return .volumeUp
+        case PHON_ACTION_VOL_DOWN.rawValue: return .volumeDown
+        case PHON_ACTION_CYCLE_ANC.rawValue: return .cycleListeningMode
         case PHON_ACTION_TOGGLE_GAME_MODE.rawValue: return .gameModeToggle
+        case PHON_ACTION_NONE.rawValue: return .none
         default: return .none
         }
     }
@@ -2859,6 +2947,167 @@ public final class CPhonCoreClient: OpenHaylouCoreClient, @unchecked Sendable {
             }
             return summary
         }
+    }
+
+    public func switchPhonBank(to targetBank: UInt8) async throws {
+        try await runOnWorker {
+            let ofClient = try self.requirePhonClientLocked()
+            var devStatus: UInt8 = 0
+            let rc = phon_gatt_switch_bank(ofClient, targetBank, 3000, &devStatus)
+            guard rc == Int32(PHON_OK.rawValue) else {
+                throw OpenHaylouCoreError(code: rc)
+            }
+            var cBuild = phon_build_info_t()
+            if phon_gatt_get_build_info(ofClient, &cBuild, 1500, &devStatus) == Int32(PHON_OK.rawValue) {
+                let updated = Self.fromCBuildInfo(cBuild)
+                self.handleLock.withLock { self.phonBuildInfo = updated }
+            }
+        }
+    }
+
+    public func rebootPhonToMaskromDfu() async throws {
+        try await runOnWorker {
+            let ofClient = try self.requirePhonClientLocked()
+            var devStatus: UInt8 = 0
+            let rc = phon_gatt_reboot_maskrom_dfu(ofClient, 3000, &devStatus)
+            guard rc == Int32(PHON_OK.rawValue) else {
+                throw OpenHaylouCoreError(code: rc)
+            }
+        }
+    }
+
+    public func fetchDeviceLogs() async throws -> [DeviceLogEntry] {
+        try await runOnWorker {
+            let ofClient = try self.requirePhonClientLocked()
+            let fetchDate = Date()
+            var devStatus: UInt8 = 0
+            var entries: [DeviceLogEntry] = []
+
+            // 1. Runtime log ring (0x38)
+            var logBuf = [CChar](repeating: 0, count: 65_536)
+            var logLen: Int = 0
+            let logRc = logBuf.withUnsafeMutableBufferPointer { buf in
+                phon_gatt_read_device_logs(ofClient, buf.baseAddress, buf.count, &logLen, 4000, &devStatus)
+            }
+            var maxRuntimeUptimeMs: UInt32 = 0
+            var parsedRuntimeLines: [(uptimeMs: UInt32?, text: String)] = []
+            if logRc == Int32(PHON_OK.rawValue) {
+                let rawText = logBuf.withUnsafeBufferPointer { buf in
+                    let bytes = buf.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }
+                    return PiiRedactor.redact(String(decoding: bytes, as: UTF8.self))
+                }
+                for rawLine in rawText.split(whereSeparator: \.isNewline) {
+                    let line = rawLine.trimmingCharacters(in: .whitespaces)
+                    guard !line.isEmpty else { continue }
+                    let parsedUptime = Self.parseRuntimeLogUptimeMs(line)
+                    if let parsedUptime, parsedUptime > maxRuntimeUptimeMs {
+                        maxRuntimeUptimeMs = parsedUptime
+                    }
+                    parsedRuntimeLines.append((parsedUptime, line))
+                }
+            }
+
+            for (idx, item) in parsedRuntimeLines.enumerated() {
+                let ts: Date
+                if let u = item.uptimeMs {
+                    ts = fetchDate.addingTimeInterval(-Double(maxRuntimeUptimeMs - u) / 1000.0)
+                } else {
+                    ts = fetchDate.addingTimeInterval(-Double(parsedRuntimeLines.count - idx) * 0.001)
+                }
+                entries.append(
+                    DeviceLogEntry(
+                        id: "runtime-\(idx)-\(item.uptimeMs ?? 0)",
+                        capturedAt: ts,
+                        uptimeMs: item.uptimeMs,
+                        category: .runtime,
+                        title: Self.runtimeLogHeadline(item.text),
+                        detail: item.text,
+                        formattedExport: "[Runtime] \(item.text)"
+                    )
+                )
+            }
+
+            // 2. Crash dumps (0x35)
+            let maxSlots = 16
+            var slots = [phon_crash_slot_t](repeating: phon_crash_slot_t(), count: maxSlots)
+            var slotCount: Int = 0
+            let crashRc = slots.withUnsafeMutableBufferPointer { buf in
+                phon_gatt_read_all_crash_dumps(ofClient, buf.baseAddress, maxSlots, &slotCount, 4000, &devStatus)
+            }
+            if crashRc == Int32(PHON_OK.rawValue), slotCount > 0 {
+                let bootAnchor = fetchDate.addingTimeInterval(-Double(maxRuntimeUptimeMs) / 1000.0 - 1.0)
+                for idx in 0..<min(slotCount, maxSlots) {
+                    let s = slots[idx]
+                    let reason = Self.stringFromCTuple(s.reason)
+                    let logTail = PiiRedactor.redact(Self.stringFromCTuple(s.log_tail))
+                    let formatted = PiiRedactor.redact(Self.stringFromCTuple(s.formatted))
+                    let title = reason.isEmpty ? "Crash Slot \(s.slot_index)" : "Crash · \(reason)"
+                    let detail = formatted.isEmpty ? logTail : formatted
+                    let ts = bootAnchor.addingTimeInterval(-Double(idx))
+                    entries.append(
+                        DeviceLogEntry(
+                            id: "crash-\(s.slot_index)-\(s.uptime_ms)-\(s.crc16)",
+                            capturedAt: ts,
+                            uptimeMs: s.uptime_ms,
+                            category: .crash,
+                            title: title,
+                            detail: detail,
+                            formattedExport: formatted.isEmpty ? "\(title)\n\(detail)" : formatted
+                        )
+                    )
+                }
+            }
+
+            if logRc != Int32(PHON_OK.rawValue) && crashRc != Int32(PHON_OK.rawValue) {
+                throw OpenHaylouCoreError(code: logRc)
+            }
+            return entries
+        }
+    }
+
+    private static func fromCBuildInfo(_ c: phon_build_info_t) -> PhonBuildInfo {
+        PhonBuildInfo(
+            major: c.major,
+            minor: c.minor,
+            patch: c.patch,
+            isRelease: c.is_release,
+            isDirty: c.is_dirty,
+            activeBank: Int(c.active_bank),
+            bank1Valid: c.bank1_valid,
+            bank2Valid: c.bank2_valid,
+            bank1Seq: c.bank1_seq,
+            bank2Seq: c.bank2_seq,
+            versionString: stringFromCTuple(c.version_string),
+            modelName: stringFromCTuple(c.model_name)
+        )
+    }
+
+    private static func parseRuntimeLogUptimeMs(_ line: String) -> UInt32? {
+        guard line.hasPrefix("["),
+              let closeIdx = line.firstIndex(of: "]") else {
+            return nil
+        }
+        let stamp = line[line.index(after: line.startIndex)..<closeIdx]
+        let dotParts = stamp.split(separator: ".", maxSplits: 1)
+        let hmsParts = dotParts[0].split(separator: ":")
+        guard hmsParts.count == 3,
+              let h = UInt32(hmsParts[0]),
+              let m = UInt32(hmsParts[1]),
+              let s = UInt32(hmsParts[2]) else {
+            return nil
+        }
+        let ms: UInt32 = dotParts.count == 2 ? (UInt32(dotParts[1]) ?? 0) : 0
+        return ((h * 3600) + (m * 60) + s) * 1000 + ms
+    }
+
+    private static func runtimeLogHeadline(_ line: String) -> String {
+        if let closeIdx = line.firstIndex(of: "]") {
+            let after = line[line.index(after: closeIdx)...].trimmingCharacters(in: .whitespaces)
+            if let colon = after.firstIndex(of: ":") {
+                return String(after[..<colon])
+            }
+        }
+        return "Runtime Log"
     }
 
     // MARK: - Wave 3 Ecosystem C-API Bridge (0x25 Multipoint, 0x26 Fast/Swift Pair, 0x27 Find-My)

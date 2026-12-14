@@ -57,7 +57,7 @@ public struct ConnectivityAudioView: View {
                     highResAudioSection
                 }
 
-                if embedGestureSection && store.capabilities.supportsTouchGestures {
+                if embedGestureSection && (store.capabilities.supportsTouchGestures || store.capabilities.supportsTouchSleepMode) {
                     GestureSectionCards(store: store)
                 }
             }
@@ -152,94 +152,95 @@ public struct ConnectivityAudioView: View {
     @ViewBuilder
     private var phonAuracastSection: some View {
         let auracastStatus = store.phonAuracastStatus
-        VStack(alignment: .leading, spacing: OpenHaylouTheme.Spacing.xs) {
-            OpenHaylouSectionHeader("Auracast Broadcast")
+        CollapsibleGlassCard(
+            title: "Auracast Broadcasts",
+            symbol: "dot.radiowaves.left.and.right",
+            statusBadge: auracastStatus.title,
+            isExpanded: false
+        ) {
+            VStack(alignment: .leading, spacing: OpenHaylouTheme.Spacing.sm) {
+                HStack(spacing: OpenHaylouTheme.Spacing.xs) {
+                    AlignedRowLabel(
+                        symbol: "dot.radiowaves.left.and.right",
+                        title: store.phonBroadcastId != 0
+                            ? "Listening to Broadcast"
+                            : "Nearby Broadcasts"
+                    )
+                    Spacer()
+                    if auracastStatus != .idle {
+                        HStack(spacing: 6) {
+                            Circle()
+                                .fill(auracastStatusColor(auracastStatus))
+                                .frame(width: 6, height: 6)
+                                .accessibilityHidden(true)
+                            Text(auracastStatus.title)
+                                .font(.caption.weight(.medium))
+                                .foregroundStyle(.secondary)
+                        }
+                        .padding(.horizontal, OpenHaylouTheme.Spacing.xs)
+                        .padding(.vertical, OpenHaylouTheme.Spacing.xxs)
+                        .liquidGlassCapsule(isSelected: auracastStatus == .playing, interactive: false)
+                    }
+                    if store.phonBroadcastId != 0 {
+                        Button("Leave") {
+                            Task { await store.stopAuracast() }
+                        }
+                        .font(.subheadline.weight(.medium))
+                    } else {
+                        Button(store.isScanningAuracast ? "Scanning…" : "Scan") {
+                            Task { await store.refreshAuracastSources() }
+                        }
+                        .font(.subheadline.weight(.medium))
+                        .disabled(store.isScanningAuracast)
+                    }
+                }
 
-            OpenHaylouCard(padding: OpenHaylouTheme.Spacing.md) {
-                VStack(alignment: .leading, spacing: OpenHaylouTheme.Spacing.sm) {
-                    HStack(spacing: OpenHaylouTheme.Spacing.xs) {
-                        AlignedRowLabel(
-                            symbol: "dot.radiowaves.left.and.right",
-                            title: store.phonBroadcastId != 0
-                                ? "Listening to Broadcast"
-                                : "Nearby Broadcasts"
-                        )
-                        Spacer()
-                        if auracastStatus != .idle {
-                            HStack(spacing: 6) {
-                                Circle()
-                                    .fill(auracastStatusColor(auracastStatus))
-                                    .frame(width: 6, height: 6)
-                                    .accessibilityHidden(true)
-                                Text(auracastStatus.title)
-                                    .font(.caption.weight(.medium))
+                ForEach(store.auracastSources) { src in
+                    let isJoined = (store.phonBroadcastId == src.broadcastId && src.broadcastId != 0)
+                    Divider()
+                    Button {
+                        if src.encrypted {
+                            broadcastCodeDraft = ""
+                            pendingEncryptedSource = src
+                        } else {
+                            Task { await store.joinAuracastSource(broadcastId: src.broadcastId) }
+                        }
+                    } label: {
+                        HStack(spacing: OpenHaylouTheme.Spacing.sm) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(src.broadcastName.isEmpty ? "Broadcast" : src.broadcastName)
+                                    .font(.subheadline.weight(isJoined ? .semibold : .regular))
+                                    .foregroundStyle(.primary)
+                                Text("\(src.rssiDbm) dBm")
+                                    .font(.caption.monospacedDigit())
                                     .foregroundStyle(.secondary)
                             }
-                            .padding(.horizontal, OpenHaylouTheme.Spacing.xs)
-                            .padding(.vertical, OpenHaylouTheme.Spacing.xxs)
-                            .liquidGlassCapsule(isSelected: auracastStatus == .playing, interactive: false)
-                        }
-                        if store.phonBroadcastId != 0 {
-                            Button("Leave") {
-                                Task { await store.stopAuracast() }
-                            }
-                            .font(.subheadline.weight(.medium))
-                        } else {
-                            Button(store.isScanningAuracast ? "Scanning…" : "Scan") {
-                                Task { await store.refreshAuracastSources() }
-                            }
-                            .font(.subheadline.weight(.medium))
-                            .disabled(store.isScanningAuracast)
-                        }
-                    }
-
-                    ForEach(store.auracastSources) { src in
-                        let isJoined = (store.phonBroadcastId == src.broadcastId && src.broadcastId != 0)
-                        Divider()
-                        Button {
+                            Spacer()
                             if src.encrypted {
-                                broadcastCodeDraft = ""
-                                pendingEncryptedSource = src
-                            } else {
-                                Task { await store.joinAuracastSource(broadcastId: src.broadcastId) }
+                                Image(systemName: "lock.fill")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                    .accessibilityLabel("Encrypted broadcast")
                             }
-                        } label: {
-                            HStack(spacing: OpenHaylouTheme.Spacing.sm) {
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(src.broadcastName.isEmpty ? "Broadcast" : src.broadcastName)
-                                        .font(.subheadline.weight(isJoined ? .semibold : .regular))
-                                        .foregroundStyle(.primary)
-                                    Text("\(src.rssiDbm) dBm")
-                                        .font(.caption.monospacedDigit())
-                                        .foregroundStyle(.secondary)
-                                }
-                                Spacer()
-                                if src.encrypted {
-                                    Image(systemName: "lock.fill")
-                                        .font(.caption)
-                                        .foregroundStyle(.secondary)
-                                        .accessibilityLabel("Encrypted broadcast")
-                                }
-                                if isJoined {
-                                    if auracastStatus == .codeRequired {
-                                        Text("Enter Code")
-                                            .font(.subheadline.weight(.semibold))
-                                            .foregroundStyle(OpenHaylouTheme.caution)
-                                    } else {
-                                        Label("Joined", systemImage: "checkmark.circle.fill")
-                                            .font(.subheadline.weight(.semibold))
-                                            .foregroundStyle(OpenHaylouTheme.positive)
-                                    }
-                                } else {
-                                    Text("Join")
+                            if isJoined {
+                                if auracastStatus == .codeRequired {
+                                    Text("Enter Code")
                                         .font(.subheadline.weight(.semibold))
-                                        .foregroundStyle(OpenHaylouTheme.accent)
+                                        .foregroundStyle(OpenHaylouTheme.caution)
+                                } else {
+                                    Label("Joined", systemImage: "checkmark.circle.fill")
+                                        .font(.subheadline.weight(.semibold))
+                                        .foregroundStyle(OpenHaylouTheme.positive)
                                 }
+                            } else {
+                                Text("Join")
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundStyle(OpenHaylouTheme.accent)
                             }
-                            .contentShape(Rectangle())
                         }
-                        .buttonStyle(.plain)
+                        .contentShape(Rectangle())
                     }
+                    .buttonStyle(.plain)
                 }
             }
         }
@@ -315,57 +316,64 @@ public struct ConnectivityAudioView: View {
 
     @ViewBuilder
     private var phonCueSection: some View {
-        VStack(alignment: .leading, spacing: OpenHaylouTheme.Spacing.xs) {
-            OpenHaylouSectionHeader("Audio Cues")
+        let cueBadge = store.phonCueSettings.enabled
+            ? "On · \(store.phonCueSettings.volumePercent)%"
+            : "Off"
 
-            OpenHaylouCard(padding: OpenHaylouTheme.Spacing.md) {
-                VStack(alignment: .leading, spacing: OpenHaylouTheme.Spacing.md) {
-                    Toggle(isOn: Binding(
-                        get: { store.phonCueSettings.enabled },
-                        set: { enabled in
-                            var next = store.phonCueSettings
-                            next.enabled = enabled
-                            Task { await store.updatePhonCueSettings(next) }
-                        }
-                    )) {
-                        AlignedRowLabel(
-                            symbol: "speaker.wave.2.fill",
-                            title: "Acoustic Chimes & Cues"
-                        )
+        CollapsibleGlassCard(
+            title: "Acoustic Chimes & Cues",
+            symbol: "speaker.wave.2.fill",
+            statusBadge: cueBadge,
+            isExpanded: false
+        ) {
+            VStack(alignment: .leading, spacing: OpenHaylouTheme.Spacing.md) {
+                Toggle(isOn: Binding(
+                    get: { store.phonCueSettings.enabled },
+                    set: { enabled in
+                        var next = store.phonCueSettings
+                        next.enabled = enabled
+                        Task { await store.updatePhonCueSettings(next) }
                     }
-                    .tint(OpenHaylouTheme.accent)
+                )) {
+                    AlignedRowLabel(
+                        symbol: "speaker.wave.2.fill",
+                        title: "Acoustic Chimes & Cues"
+                    )
+                }
+                .tint(OpenHaylouTheme.accent)
 
-                    if store.phonCueSettings.enabled {
-                        let shownCueVol = Int((draftCueVolume ?? Double(store.phonCueSettings.volumePercent)).rounded())
-                        Divider()
-                        HStack {
-                            Text("Cue Volume")
-                                .font(.subheadline)
-                            Spacer()
-                            Text("\(shownCueVol)%")
-                                .font(.subheadline.monospacedDigit())
-                                .foregroundStyle(.secondary)
-                        }
-                        Slider(
-                            value: Binding(
-                                get: { draftCueVolume ?? Double(store.phonCueSettings.volumePercent) },
-                                set: { draftCueVolume = $0 }
-                            ),
-                            in: 0...100,
-                            step: 5,
-                            onEditingChanged: { editing in
-                                if !editing, let committed = draftCueVolume {
-                                    draftCueVolume = nil
-                                    var next = store.phonCueSettings
-                                    next.volumePercent = Int(committed.rounded())
-                                    Task { await store.updatePhonCueSettings(next) }
-                                }
+                if store.phonCueSettings.enabled {
+                    let shownCueVol = Int((draftCueVolume ?? Double(store.phonCueSettings.volumePercent)).rounded())
+                    Divider()
+                    HStack {
+                        Text("Cue Volume")
+                            .font(.subheadline)
+                        Spacer()
+                        Text("\(shownCueVol)%")
+                            .font(.subheadline.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                    }
+                    Slider(
+                        value: Binding(
+                            get: { draftCueVolume ?? Double(store.phonCueSettings.volumePercent) },
+                            set: { draftCueVolume = $0 }
+                        ),
+                        in: 0...100,
+                        step: 5,
+                        onEditingChanged: { editing in
+                            if !editing, let committed = draftCueVolume {
+                                draftCueVolume = nil
+                                var next = store.phonCueSettings
+                                next.volumePercent = Int(committed.rounded())
+                                Task { await store.updatePhonCueSettings(next) }
                             }
-                        )
-                        .tint(OpenHaylouTheme.accent)
-                    }
+                        }
+                    )
+                    .tint(OpenHaylouTheme.accent)
+                    .transition(.opacity)
                 }
             }
+            .animation(OpenHaylouTheme.controlAnimation, value: store.phonCueSettings.enabled)
         }
     }
 

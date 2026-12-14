@@ -173,6 +173,7 @@ public struct ListeningControlView: View {
                             }
                         }
                     }
+                    .transition(.opacity.combined(with: .move(edge: .top)))
                 }
             }
         }
@@ -259,6 +260,20 @@ public struct ListeningControlView: View {
 
     // MARK: - Clean Apple About & Reset Section
 
+    private var aboutModelName: String {
+        if store.firmwareFlavor == .phon, let bi = store.phonBuildInfo, !bi.modelName.isEmpty {
+            return bi.modelName
+        }
+        return store.identity.modelDisplayName
+    }
+
+    private var aboutFirmwareVersion: String {
+        if store.firmwareFlavor == .phon, let bi = store.phonBuildInfo, !bi.versionString.isEmpty {
+            return bi.isRelease ? "v\(bi.versionString)" : bi.versionString
+        }
+        return store.identity.firmwareVersion
+    }
+
     @ViewBuilder
     private var deviceInfoSection: some View {
         VStack(alignment: .leading, spacing: OpenHaylouTheme.Spacing.xs) {
@@ -272,7 +287,7 @@ public struct ListeningControlView: View {
                             title: "Model"
                         )
                         Spacer()
-                        Text(store.identity.modelDisplayName)
+                        Text(aboutModelName)
                             .font(.body)
                             .foregroundStyle(.secondary)
                     }
@@ -285,9 +300,24 @@ public struct ListeningControlView: View {
                             title: "Version"
                         )
                         Spacer()
-                        Text(store.identity.firmwareVersion)
+                        Text(aboutFirmwareVersion)
                             .font(.body.monospacedDigit())
                             .foregroundStyle(.secondary)
+                    }
+
+                    if store.firmwareFlavor == .phon {
+                        Divider()
+
+                        HStack {
+                            AlignedRowLabel(
+                                symbol: "square.stack.3d.up",
+                                title: "Active Bank"
+                            )
+                            Spacer()
+                            Text("Bank \(store.phonBuildInfo?.activeBank ?? store.phonActiveBank)")
+                                .font(.body.monospacedDigit())
+                                .foregroundStyle(.secondary)
+                        }
                     }
 
                     if store.capabilities.supportsFactoryReset {

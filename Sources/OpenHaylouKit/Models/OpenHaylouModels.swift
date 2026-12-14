@@ -5,7 +5,9 @@ import Foundation
 
 /// Active transport backend feeding the C++ `openhaylou` core session.
 public enum ConnectionTransportKind: String, CaseIterable, Identifiable, Sendable, Codable {
+    #if DEBUG
     case simulatedS40 = "simulated"
+    #endif
     case coreBluetooth = "core_bluetooth"
     case externalAccessory = "external_accessory"
 
@@ -13,8 +15,10 @@ public enum ConnectionTransportKind: String, CaseIterable, Identifiable, Sendabl
 
     public var title: String {
         switch self {
+        #if DEBUG
         case .simulatedS40:
             return "Demo Mode"
+        #endif
         case .coreBluetooth:
             return "Bluetooth"
         case .externalAccessory:
@@ -24,8 +28,10 @@ public enum ConnectionTransportKind: String, CaseIterable, Identifiable, Sendabl
 
     public var subtitle: String {
         switch self {
+        #if DEBUG
         case .simulatedS40:
             return "Interactive device preview"
+        #endif
         case .coreBluetooth:
             return "Wireless connection"
         case .externalAccessory:
@@ -316,6 +322,57 @@ public struct PhonCapabilitiesInfo: Sendable, Equatable {
         self.supportedCodecsMask = supportedCodecsMask
         self.featureFlags = featureFlags
         self.synthesizedFallback = synthesizedFallback
+    }
+}
+
+/// Phon build & dual-bank info (`0x07` `PHON_OP_GET_BUILD_INFO`).
+public struct PhonBuildInfo: Sendable, Equatable {
+    public var major: UInt8
+    public var minor: UInt8
+    public var patch: UInt8
+    public var isRelease: Bool
+    public var isDirty: Bool
+    public var activeBank: Int
+    public var bank1Valid: Bool
+    public var bank2Valid: Bool
+    public var bank1Seq: UInt16
+    public var bank2Seq: UInt16
+    public var versionString: String
+    public var modelName: String
+
+    public init(
+        major: UInt8 = 0,
+        minor: UInt8 = 0,
+        patch: UInt8 = 0,
+        isRelease: Bool = false,
+        isDirty: Bool = false,
+        activeBank: Int = 1,
+        bank1Valid: Bool = false,
+        bank2Valid: Bool = false,
+        bank1Seq: UInt16 = 0,
+        bank2Seq: UInt16 = 0,
+        versionString: String = "",
+        modelName: String = ""
+    ) {
+        self.major = major
+        self.minor = minor
+        self.patch = patch
+        self.isRelease = isRelease
+        self.isDirty = isDirty
+        self.activeBank = activeBank
+        self.bank1Valid = bank1Valid
+        self.bank2Valid = bank2Valid
+        self.bank1Seq = bank1Seq
+        self.bank2Seq = bank2Seq
+        self.versionString = versionString
+        self.modelName = modelName
+    }
+
+    public var formattedVersion: String {
+        if !versionString.isEmpty {
+            return isRelease ? "v\(versionString)" : versionString
+        }
+        return "\(major).\(minor).\(patch)"
     }
 }
 
@@ -653,6 +710,7 @@ public struct DiscoveredHaylouDevice: Identifiable, Sendable, Equatable {
         self.redactedAddress = PiiRedactor.redact(redactedAddress)
     }
 
+    #if DEBUG
     public static let simulatedS40 = DiscoveredHaylouDevice(
         id: "sim-haylou-s40",
         name: "Haylou S40",
@@ -665,6 +723,7 @@ public struct DiscoveredHaylouDevice: Identifiable, Sendable, Equatable {
         rssi: -42,
         redactedAddress: PiiRedactor.redactedMac
     )
+    #endif
 }
 
 /// Capability flags populated from `core` `DeviceCapabilities` or negotiated `PhonCapabilities`.
@@ -682,6 +741,7 @@ public struct DeviceCapabilities: Sendable, Equatable {
     public var supportsMultipoint: Bool
     public var supportsLdac: Bool
     public var supportsTouchGestures: Bool
+    public var supportsTouchSleepMode: Bool
     public var supportsFindMyDevice: Bool
     public var supportsRename: Bool
     public var supportsFactoryReset: Bool
@@ -704,6 +764,9 @@ public struct DeviceCapabilities: Sendable, Equatable {
     public var supportsHumNotchTracker: Bool
     public var supportsSpeakToChat: Bool
     public var supportsTransparencyProfiles: Bool
+    public var supportsBuildInfo: Bool
+    public var supportsBankSwitch: Bool
+    public var supportsDeviceLogs: Bool
     public var supportedEqPresets: [BuiltInEqPreset]
 
     public init(
@@ -720,6 +783,7 @@ public struct DeviceCapabilities: Sendable, Equatable {
         supportsMultipoint: Bool = true,
         supportsLdac: Bool = true,
         supportsTouchGestures: Bool = true,
+        supportsTouchSleepMode: Bool = false,
         supportsFindMyDevice: Bool = true,
         supportsRename: Bool = true,
         supportsFactoryReset: Bool = true,
@@ -742,6 +806,9 @@ public struct DeviceCapabilities: Sendable, Equatable {
         supportsHumNotchTracker: Bool = false,
         supportsSpeakToChat: Bool = false,
         supportsTransparencyProfiles: Bool = false,
+        supportsBuildInfo: Bool = false,
+        supportsBankSwitch: Bool = false,
+        supportsDeviceLogs: Bool = false,
         supportedEqPresets: [BuiltInEqPreset] = BuiltInEqPreset.defaultS40Presets
     ) {
         self.supportsAnc = supportsAnc
@@ -757,6 +824,7 @@ public struct DeviceCapabilities: Sendable, Equatable {
         self.supportsMultipoint = supportsMultipoint
         self.supportsLdac = supportsLdac
         self.supportsTouchGestures = supportsTouchGestures
+        self.supportsTouchSleepMode = supportsTouchSleepMode
         self.supportsFindMyDevice = supportsFindMyDevice
         self.supportsRename = supportsRename
         self.supportsFactoryReset = supportsFactoryReset
@@ -779,6 +847,9 @@ public struct DeviceCapabilities: Sendable, Equatable {
         self.supportsHumNotchTracker = supportsHumNotchTracker
         self.supportsSpeakToChat = supportsSpeakToChat
         self.supportsTransparencyProfiles = supportsTransparencyProfiles
+        self.supportsBuildInfo = supportsBuildInfo
+        self.supportsBankSwitch = supportsBankSwitch
+        self.supportsDeviceLogs = supportsDeviceLogs
         self.supportedEqPresets = supportedEqPresets
     }
 
@@ -826,7 +897,7 @@ public struct DeviceIdentity: Sendable, Equatable {
         pid: UInt16 = 0x0022,
         formFactor: DeviceFormFactor = .headset,
         hardwareVersion: String = "1.0",
-        firmwareVersion: String = "1.0.3.0",
+        firmwareVersion: String = "Unknown",
         chipFamily: String = "Haylou",
         protocolVersion: UInt8 = 0,
         redactedAddress: String = PiiRedactor.redactedMac
@@ -1182,16 +1253,18 @@ public enum EarSide: Int, CaseIterable, Identifiable, Sendable, Codable {
     }
 }
 
-/// Physical touch / button gesture trigger.
+/// Physical touch / button gesture trigger matching `phon_gesture_trigger_t`.
 public enum GestureTrigger: Int, CaseIterable, Identifiable, Sendable, Codable {
-    case doubleTap = 0
-    case tripleTap = 1
-    case longPress = 2
+    case singleTap = 0x00
+    case doubleTap = 0x01
+    case tripleTap = 0x02
+    case longPress = 0x03
 
     public var id: Int { rawValue }
 
     public var title: String {
         switch self {
+        case .singleTap: return "Single-Tap"
         case .doubleTap: return "Double-Tap"
         case .tripleTap: return "Triple-Tap"
         case .longPress: return "Press & Hold"
@@ -1199,25 +1272,29 @@ public enum GestureTrigger: Int, CaseIterable, Identifiable, Sendable, Codable {
     }
 }
 
-/// Assigned touch gesture action forwarded via `core`.
+/// Assigned touch gesture action forwarded via `core` matching `phon_gesture_action_t`.
 public enum GestureAction: Int, CaseIterable, Identifiable, Sendable, Codable {
-    case playPause = 0
-    case nextTrack = 1
-    case previousTrack = 2
-    case cycleListeningMode = 3
-    case voiceAssistant = 4
-    case gameModeToggle = 5
-    case none = 6
+    case voiceAssistant = 0x00
+    case playPause = 0x01
+    case previousTrack = 0x02
+    case nextTrack = 0x03
+    case volumeUp = 0x04
+    case volumeDown = 0x05
+    case cycleListeningMode = 0x06
+    case gameModeToggle = 0x07
+    case none = 0xFF
 
     public var id: Int { rawValue }
 
     public var title: String {
         switch self {
-        case .playPause: return "Play / Pause"
-        case .nextTrack: return "Next Track"
-        case .previousTrack: return "Previous Track"
-        case .cycleListeningMode: return "Noise Control"
         case .voiceAssistant: return "Siri"
+        case .playPause: return "Play / Pause"
+        case .previousTrack: return "Previous Track"
+        case .nextTrack: return "Next Track"
+        case .volumeUp: return "Volume Up"
+        case .volumeDown: return "Volume Down"
+        case .cycleListeningMode: return "Noise Control"
         case .gameModeToggle: return "Game Mode"
         case .none: return "Off"
         }
@@ -1238,15 +1315,13 @@ public struct GestureBinding: Identifiable, Sendable, Codable, Equatable {
         self.action = action
     }
 
-    public static var s40Defaults: [GestureBinding] {
-        [
-            GestureBinding(side: .left, trigger: .doubleTap, action: .playPause),
-            GestureBinding(side: .left, trigger: .tripleTap, action: .previousTrack),
-            GestureBinding(side: .left, trigger: .longPress, action: .cycleListeningMode),
-            GestureBinding(side: .right, trigger: .doubleTap, action: .playPause),
-            GestureBinding(side: .right, trigger: .tripleTap, action: .nextTrack),
-            GestureBinding(side: .right, trigger: .longPress, action: .voiceAssistant)
-        ]
+    /// Empty baseline for touch-capable models before hardware sync fills reported bindings.
+    public static var emptyTouchTemplate: [GestureBinding] {
+        EarSide.allCases.flatMap { side in
+            GestureTrigger.allCases.map { trigger in
+                GestureBinding(side: side, trigger: trigger, action: .none)
+            }
+        }
     }
 }
 

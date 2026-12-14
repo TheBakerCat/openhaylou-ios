@@ -27,35 +27,52 @@ public struct SmartAncLabSection: View {
     private var telem: PhonSmartAncTelemetry { store.phonSmartAncTelemetry }
     private var fit: PhonFitCalibResult { store.phonFitCalibResult }
 
+    private var labStatusBadge: String {
+        let ffPct = Int((Double(telem.effFfQ14) * 100.0 / 16384.0).rounded())
+        let fbPct = Int((Double(telem.effFbQ14) * 100.0 / 16384.0).rounded())
+        return "\(activeConfig.quietRoomMode.title) · \(ffPct)/\(fbPct)%"
+    }
+
     public var body: some View {
         VStack(alignment: .leading, spacing: OpenHaylouTheme.Spacing.xs) {
-            HStack {
-                OpenHaylouSectionHeader("Smart ANC Lab")
-                Spacer()
-                Button {
-                    Task { await store.refreshSmartAncTelemetry() }
-                } label: {
-                    Label("Refresh", systemImage: "arrow.clockwise")
-                        .font(.caption.weight(.medium))
-                }
-                .buttonStyle(.borderless)
-            }
+            OpenHaylouSectionHeader("Smart ANC Lab")
 
-            VStack(spacing: OpenHaylouTheme.Spacing.md) {
-                if caps.supportsQuietRoomAnc {
-                    quietRoomCard
-                }
-                if caps.supportsWindNoiseReduction || caps.supportsHoodMode {
-                    windAndHoodCard
-                }
-                if caps.supportsFitSealCalib {
-                    fitCalibrationCard
-                }
-                if caps.supportsAntiShockDrc || caps.supportsHumNotchTracker {
-                    shockAndHumCard
-                }
-                if caps.supportsTransparencyProfiles || caps.supportsSpeakToChat {
-                    transparencyAndSpeakCard
+            CollapsibleGlassCard(
+                title: "Advanced ANC Tuning",
+                symbol: "waveform.path.ecg",
+                statusBadge: labStatusBadge,
+                isExpanded: false
+            ) {
+                VStack(alignment: .leading, spacing: OpenHaylouTheme.Spacing.md) {
+                    HStack {
+                        Text("Live DSP & Seal Calibration")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        Button {
+                            Task { await store.refreshSmartAncTelemetry() }
+                        } label: {
+                            Label("Refresh", systemImage: "arrow.clockwise")
+                                .font(.caption.weight(.medium))
+                        }
+                        .buttonStyle(.borderless)
+                    }
+
+                    if caps.supportsQuietRoomAnc {
+                        quietRoomCard
+                    }
+                    if caps.supportsWindNoiseReduction || caps.supportsHoodMode {
+                        windAndHoodCard
+                    }
+                    if caps.supportsFitSealCalib {
+                        fitCalibrationCard
+                    }
+                    if caps.supportsAntiShockDrc || caps.supportsHumNotchTracker {
+                        shockAndHumCard
+                    }
+                    if caps.supportsTransparencyProfiles || caps.supportsSpeakToChat {
+                        transparencyAndSpeakCard
+                    }
                 }
             }
         }

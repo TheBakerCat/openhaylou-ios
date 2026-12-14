@@ -13,6 +13,10 @@ public struct FirmwareUpdateView: View {
 
     @State private var isImportingFile = false
     @State private var isConfirmingOta = false
+    @State private var isShowingDeviceLogs = false
+    @State private var isShowingUpdateSheet = false
+    @State private var pendingSwitchBank: UInt8?
+    @State private var isConfirmingMaskromDfu = false
 
     public init(store: OpenHaylouDeviceStore) {
         self.store = store
@@ -23,8 +27,14 @@ public struct FirmwareUpdateView: View {
             VStack(alignment: .leading, spacing: OpenHaylouTheme.Spacing.xl) {
                 currentVersionHero
 
+                automaticUpdatesSection
+
                 if store.capabilities.supportsAnyFirmwareUpdate {
                     localUpdateSection
+                }
+
+                if store.firmwareFlavor == .phon {
+                    recoveryAndDiagnosticsSection
                 }
             }
             .padding(OpenHaylouTheme.Spacing.lg)
@@ -62,6 +72,64 @@ public struct FirmwareUpdateView: View {
         } message: {
             Text("Keep your headphones turned on and nearby until the update finishes and they restart.")
         }
+        .confirmationDialog(
+            "Switch Active Firmware Bank?",
+            isPresented: Binding(
+                get: { pendingSwitchBank != nil },
+                set: { if !$0 { pendingSwitchBank = nil } }
+            ),
+            titleVisibility: .visible
+        ) {
+            if let target = pendingSwitchBank {
+                Button("Switch to Bank \(target)") {
+                    pendingSwitchBank = nil
+                    Task { await store.switchPhonBank(to: target) }
+                }
+            }
+            Button("Cancel", role: .cancel) {
+                pendingSwitchBank = nil
+            }
+        } message: {
+            Text("Your headphones will restart from the selected firmware bank.")
+        }
+        .confirmationDialog(
+            "Reboot to USB DFU Mode?",
+            isPresented: $isConfirmingMaskromDfu,
+            titleVisibility: .visible
+        ) {
+            Button("Reboot to USB DFU", role: .destructive) {
+                Task { await store.rebootPhonToMaskromDfu() }
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("Bluetooth will disconnect and the headphones will enter USB recovery mode until power-cycled.")
+        }
+        .sheet(isPresented: $isShowingDeviceLogs) {
+            DeviceLogsSheetView(store: store)
+        }
+        .sheet(isPresented: $isShowingUpdateSheet) {
+            if let summary = store.availableUpdates {
+                UpdateAvailableSheetView(store: store, summary: summary)
+            }
+        }
+    }
+
+    private var displayedModelName: String {
+        if store.firmwareFlavor == .phon, let bi = store.phonBuildInfo, !bi.modelName.isEmpty {
+            return bi.modelName
+        }
+        return store.identity.modelDisplayName
+    }
+
+    private var displayedFirmwareVersion: String {
+        if store.firmwareFlavor == .phon, let bi = store.phonBuildInfo, !bi.versionString.isEmpty {
+            return bi.isRelease ? "v\(bi.versionString)" : bi.versionString
+        }
+        return store.identity.firmwareVersion
+    }
+
+    private var activeBankNumber: Int {
+        store.phonBuildInfo?.activeBank ?? store.phonActiveBank
     }
 
     @ViewBuilder
@@ -78,12 +146,21 @@ public struct FirmwareUpdateView: View {
             .liquidGlassSurface(cornerRadius: 34, interactive: false)
             .accessibilityHidden(true)
 
-            Text(store.identity.modelDisplayName)
+            Text(displayedModelName)
                 .font(.headline)
 
-            Text("Firmware \(store.identity.firmwareVersion)")
+            Text("Firmware \(displayedFirmwareVersion)")
                 .font(.subheadline.monospacedDigit())
                 .foregroundStyle(.secondary)
+
+            if store.firmwareFlavor == .phon {
+                Text("Active Bank: Bank \(activeBankNumber)")
+                    .font(.caption.weight(.medium).monospacedDigit())
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, OpenHaylouTheme.Spacing.sm)
+                    .padding(.vertical, 4)
+                    .background(OpenHaylouTheme.raisedSurface, in: Capsule())
+            }
 
             if store.ufwReport == nil {
                 Text("Your headphones are running the installed software.")
@@ -95,6 +172,180 @@ public struct FirmwareUpdateView: View {
         .padding(OpenHaylouTheme.Spacing.lg)
         .frame(maxWidth: .infinity)
         .liquidGlassSurface(cornerRadius: OpenHaylouTheme.Radius.stage, interactive: false)
+    }
+
+    @ViewBuilder
+    private var automaticUpdatesSection: some View {
+        VStack(alignment: .leading, spacing: OpenHaylouTheme.Spacing.xs) {
+            OpenHaylouSectionHeader("Release Updates")
+
+            OpenHaylouCard(padding: OpenHaylouTheme.Spacing.md) {
+                VStack(alignment: .leading, spacing: OpenHaylouTheme.Spacing.md) {
+                    HStack {
+                        AlignedRowLabel(
+                            symbol: "arrow.triangle.2.circlepath",
+                            title: "Check Automatically"
+                        )
+                        Spacer()
+                        Picker("Check Automatically", selection: $store.updateCheckInterval) {
+                            ForEach(UpdateCheckInterval.allCases) { interval in
+                                Text(interval.rawValue).tag(interval)
+                            }
+                        }
+                        .labelsHidden()
+                    }
+
+                    Divider()
+
+                    HStack {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(updateStatusTitle)
+                                .font(.subheadline.weight(.medium))
+                                .foregroundStyle(.primary)
+                            if let checkedAt = store.availableUpdates?.checkedAt {
+                                Text("Last checked \(checkedAt.formatted(date: .abbreviated, time: .shortened))")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                        Spacer()
+                        if store.availableUpdates?.hasAnyUpdate == true {
+                            Button("Review") {
+                                isShowingUpdateSheet = true
+                            }
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, OpenHaylouTheme.Spacing.md)
+                            .padding(.vertical, 7)
+                            .background(OpenHaylouTheme.accent, in: Capsule())
+                            .buttonStyle(.plain)
+                        }
+                        Button(store.isCheckingUpdates ? "Checking…" : "Check Now") {
+                            Task { await store.checkForUpdates(manual: true) }
+                        }
+                        .font(.subheadline.weight(.medium))
+                        .padding(.horizontal, OpenHaylouTheme.Spacing.md)
+                        .padding(.vertical, 7)
+                        .liquidGlassCapsule(interactive: true)
+                        .buttonStyle(.plain)
+                        .disabled(store.isCheckingUpdates || store.otaPhase.isRunning)
+                    }
+                }
+            }
+        }
+    }
+
+    private var updateStatusTitle: String {
+        if store.isCheckingUpdates {
+            return "Checking GitHub Releases…"
+        }
+        if let summary = store.availableUpdates {
+            if summary.hasAnyUpdate {
+                return "Update available"
+            }
+            return "Up to date"
+        }
+        return "Check GitHub Releases"
+    }
+
+    @ViewBuilder
+    private var recoveryAndDiagnosticsSection: some View {
+        let bi = store.phonBuildInfo
+        let canSwitch = store.capabilities.supportsBankSwitch && !store.otaPhase.isRunning && store.connectionState == .connected
+        let bank1Disabled = !canSwitch || activeBankNumber == 1 || (bi != nil && !bi!.bank1Valid)
+        let bank2Disabled = !canSwitch || activeBankNumber == 2 || (bi != nil && !bi!.bank2Valid)
+
+        VStack(alignment: .leading, spacing: OpenHaylouTheme.Spacing.xs) {
+            OpenHaylouSectionHeader("Phon Maintenance")
+
+            CollapsibleGlassCard(
+                title: "Recovery & Diagnostics",
+                symbol: "wrench.and.screwdriver",
+                statusBadge: "Bank \(activeBankNumber)",
+                isExpanded: false
+            ) {
+                VStack(alignment: .leading, spacing: OpenHaylouTheme.Spacing.md) {
+                    HStack {
+                        AlignedRowLabel(
+                            symbol: "square.stack.3d.up",
+                            title: "Active Bank",
+                            subtitle: bankSubtitle(bi)
+                        )
+                        Spacer()
+                        Text("Bank \(activeBankNumber)")
+                            .font(.subheadline.weight(.semibold).monospacedDigit())
+                            .foregroundStyle(OpenHaylouTheme.accent)
+                    }
+
+                    HStack(spacing: OpenHaylouTheme.Spacing.sm) {
+                        Button("Switch to Bank 1") {
+                            pendingSwitchBank = 1
+                        }
+                        .font(.subheadline.weight(.medium))
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 8)
+                        .liquidGlassCapsule(isSelected: activeBankNumber == 1, interactive: !bank1Disabled)
+                        .buttonStyle(.plain)
+                        .disabled(bank1Disabled)
+
+                        Button("Switch to Bank 2") {
+                            pendingSwitchBank = 2
+                        }
+                        .font(.subheadline.weight(.medium))
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 8)
+                        .liquidGlassCapsule(isSelected: activeBankNumber == 2, interactive: !bank2Disabled)
+                        .buttonStyle(.plain)
+                        .disabled(bank2Disabled)
+                    }
+
+                    Divider()
+
+                    HStack {
+                        AlignedRowLabel(
+                            symbol: "doc.text.magnifyingglass",
+                            title: "Device Logs",
+                            subtitle: "Crash dumps and runtime ring"
+                        )
+                        Spacer()
+                        Button("View Logs") {
+                            isShowingDeviceLogs = true
+                        }
+                        .font(.subheadline.weight(.medium))
+                        .padding(.horizontal, OpenHaylouTheme.Spacing.md)
+                        .padding(.vertical, 7)
+                        .liquidGlassCapsule(interactive: true)
+                        .buttonStyle(.plain)
+                        .disabled(store.connectionState != .connected)
+                    }
+
+                    Divider()
+
+                    Button(role: .destructive) {
+                        isConfirmingMaskromDfu = true
+                    } label: {
+                        HStack {
+                            AlignedRowLabel(
+                                symbol: "cable.connector",
+                                title: "Reboot to USB DFU",
+                                tint: OpenHaylouTheme.negative
+                            )
+                            Spacer()
+                        }
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(store.connectionState != .connected || store.otaPhase.isRunning)
+                }
+            }
+        }
+    }
+
+    private func bankSubtitle(_ bi: PhonBuildInfo?) -> String {
+        guard let bi else { return "Dual-bank firmware storage" }
+        let b1 = bi.bank1Valid ? "Bank 1 ready" : "Bank 1 empty"
+        let b2 = bi.bank2Valid ? "Bank 2 ready" : "Bank 2 empty"
+        return "\(b1) · \(b2)"
     }
 
     @ViewBuilder

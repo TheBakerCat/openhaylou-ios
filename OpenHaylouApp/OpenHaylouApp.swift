@@ -13,7 +13,11 @@ struct OpenHaylouApp: App {
         WindowGroup {
             OpenHaylouRootView(store: store)
                 .task {
+                    #if DEBUG
                     await store.bootstrap(autoConnectSimulated: true)
+                    #else
+                    await store.bootstrap(autoConnectSimulated: false)
+                    #endif
                     store.refreshDiscovery()
                 }
         }

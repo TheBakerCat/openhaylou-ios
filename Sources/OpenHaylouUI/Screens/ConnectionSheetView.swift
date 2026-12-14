@@ -11,7 +11,9 @@ import OpenHaylouKit
 public struct ConnectionSheetView: View {
     @Bindable public var store: OpenHaylouDeviceStore
     @Environment(\.dismiss) private var dismiss
+    #if DEBUG
     @State private var searchText = ""
+    #endif
 
     public init(store: OpenHaylouDeviceStore) {
         self.store = store
@@ -21,6 +23,7 @@ public struct ConnectionSheetView: View {
         store.connectedAccessories + store.discoveredBleDevices
     }
 
+    #if DEBUG
     private var filteredCatalog: [HaylouCatalogModel] {
         let base = store.catalogModels.filter(\.inReleaseCatalog)
         let source = base.isEmpty ? store.catalogModels : base
@@ -36,6 +39,7 @@ public struct ConnectionSheetView: View {
         guard !query.isEmpty else { return unique }
         return unique.filter { $0.displayName.localizedCaseInsensitiveContains(query) }
     }
+    #endif
 
     public var body: some View {
         NavigationStack {
@@ -82,6 +86,7 @@ public struct ConnectionSheetView: View {
                     Text("My Devices")
                 }
 
+                #if DEBUG
                 ForEach(DeviceFormFactor.allCases) { category in
                     let models = filteredCatalog.filter { $0.formFactor == category }
                     if !models.isEmpty {
@@ -117,6 +122,7 @@ public struct ConnectionSheetView: View {
                         }
                     }
                 }
+                #endif
 
                 if store.connectionState == .connected {
                     Section {
@@ -135,7 +141,9 @@ public struct ConnectionSheetView: View {
             #if os(iOS)
             .listStyle(.insetGrouped)
             #endif
+            #if DEBUG
             .searchable(text: $searchText, prompt: "Search Haylou models")
+            #endif
             .navigationTitle("Devices")
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
@@ -164,6 +172,7 @@ public struct ConnectionSheetView: View {
         return "dot.radiowaves.right"
     }
 
+    #if DEBUG
     private func capabilitySummary(for caps: DeviceCapabilities) -> String {
         var tags: [String] = []
         if caps.supportsAnc { tags.append("Noise Control") }
@@ -177,4 +186,5 @@ public struct ConnectionSheetView: View {
         else if caps.supportsGameMode { tags.append("Game Mode") }
         return tags.isEmpty ? "Audio Controls" : tags.prefix(3).joined(separator: " · ")
     }
+    #endif
 }

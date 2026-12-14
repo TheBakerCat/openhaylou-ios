@@ -249,69 +249,76 @@ public struct ProPeqStudioSectionView: View {
         )
     }
 
+    private var autoEqStatusBadge: String {
+        let auto = store.peqStudio.activeAutoEqName
+        let emu = store.peqStudio.activeEmulationName
+        if let auto, let emu { return "\(auto) · \(emu)" }
+        if let auto { return auto }
+        if let emu { return emu }
+        return "Off"
+    }
+
     private var autoEqAndEmulationCard: some View {
-        VStack(alignment: .leading, spacing: OpenHaylouTheme.Spacing.xs) {
-            OpenHaylouSectionHeader(
-                "AutoEQ & target emulation",
-                trailingMeta: store.peqStudio.activeAutoEqName
-            )
-
-            OpenHaylouCard(padding: OpenHaylouTheme.Spacing.md) {
-                VStack(alignment: .leading, spacing: OpenHaylouTheme.Spacing.sm) {
-                    HStack(spacing: OpenHaylouTheme.Spacing.xs) {
-                        Button {
-                            isShowingAutoEqSheet = true
-                        } label: {
-                            Text("Import AutoEQ (.txt / JSON)")
-                                .font(.footnote.weight(.medium))
-                                .foregroundStyle(.primary)
-                                .frame(maxWidth: .infinity)
-                                .padding(.vertical, 9)
-                                .background(OpenHaylouTheme.raisedSurface, in: RoundedRectangle(cornerRadius: OpenHaylouTheme.Radius.control, style: .continuous))
-                        }
-                        .buttonStyle(.plain)
-
-                        if store.peqStudio.layerCount(.autoEq) > 0 {
-                            Button("Clear") {
-                                store.clearProPeqLayer(.autoEq)
-                            }
+        CollapsibleGlassCard(
+            title: "AutoEQ & Target Emulation",
+            symbol: "waveform.path.badge.plus",
+            statusBadge: autoEqStatusBadge,
+            isExpanded: false
+        ) {
+            VStack(alignment: .leading, spacing: OpenHaylouTheme.Spacing.sm) {
+                HStack(spacing: OpenHaylouTheme.Spacing.xs) {
+                    Button {
+                        isShowingAutoEqSheet = true
+                    } label: {
+                        Text("Import AutoEQ (.txt / JSON)")
                             .font(.footnote.weight(.medium))
-                            .foregroundStyle(.secondary)
-                            .padding(.horizontal, 12)
+                            .foregroundStyle(.primary)
+                            .frame(maxWidth: .infinity)
                             .padding(.vertical, 9)
                             .background(OpenHaylouTheme.raisedSurface, in: RoundedRectangle(cornerRadius: OpenHaylouTheme.Radius.control, style: .continuous))
-                            .buttonStyle(.plain)
-                        }
                     }
+                    .buttonStyle(.plain)
 
-                    Divider()
-
-                    ForEach(TargetEmulationPreset.builtIn) { preset in
-                        let isActive = store.peqStudio.activeEmulationName == preset.name
-                        Button {
-                            store.applyTargetEmulation(preset)
-                        } label: {
-                            HStack(spacing: OpenHaylouTheme.Spacing.sm) {
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(preset.name)
-                                        .font(.subheadline.weight(.medium))
-                                        .foregroundStyle(.primary)
-                                    Text(preset.subtitle)
-                                        .font(.caption)
-                                        .foregroundStyle(.secondary)
-                                }
-                                Spacer()
-                                if isActive {
-                                    Image(systemName: "checkmark")
-                                        .font(.footnote.weight(.medium))
-                                        .foregroundStyle(OpenHaylouTheme.accent)
-                                }
-                            }
-                            .padding(.vertical, 4)
-                            .contentShape(Rectangle())
+                    if store.peqStudio.layerCount(.autoEq) > 0 {
+                        Button("Clear") {
+                            store.clearProPeqLayer(.autoEq)
                         }
+                        .font(.footnote.weight(.medium))
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 9)
+                        .background(OpenHaylouTheme.raisedSurface, in: RoundedRectangle(cornerRadius: OpenHaylouTheme.Radius.control, style: .continuous))
                         .buttonStyle(.plain)
                     }
+                }
+
+                Divider()
+
+                ForEach(TargetEmulationPreset.builtIn) { preset in
+                    let isActive = store.peqStudio.activeEmulationName == preset.name
+                    Button {
+                        store.applyTargetEmulation(preset)
+                    } label: {
+                        HStack(spacing: OpenHaylouTheme.Spacing.sm) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(preset.name)
+                                    .font(.subheadline.weight(.medium))
+                                    .foregroundStyle(.primary)
+                                Text(preset.subtitle)
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            if isActive {
+                                Image(systemName: "checkmark")
+                                    .font(.footnote.weight(.medium))
+                                    .foregroundStyle(OpenHaylouTheme.accent)
+                            }
+                        }
+                        .padding(.vertical, 4)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
                 }
             }
         }
@@ -407,179 +414,193 @@ public struct PsychoacousticsSectionView: View {
         self.store = store
     }
 
+    private var psychoStatusBadge: String {
+        let psy = store.psychoacoustics
+        var active: [String] = []
+        if psy.fletcherMunsonEnabled { active.append("Loudness") }
+        if psy.bs2bPreset != .off { active.append("BS2B") }
+        if psy.warmTubeEnabled { active.append("Tube") }
+        if psy.psychoBassEnabled { active.append("Bass") }
+        if active.isEmpty {
+            return psy.midSideWidthPct == 100 ? "Off" : "Width \(psy.midSideWidthPct)%"
+        }
+        return active.prefix(2).joined(separator: " · ")
+    }
+
     public var body: some View {
         let psy = store.psychoacoustics
-        return VStack(alignment: .leading, spacing: OpenHaylouTheme.Spacing.xs) {
-            OpenHaylouSectionHeader("Psychoacoustics")
-
-            OpenHaylouCard(padding: OpenHaylouTheme.Spacing.md) {
-                VStack(alignment: .leading, spacing: OpenHaylouTheme.Spacing.md) {
-                    // C1: Fletcher-Munson Equal Loudness
-                    Toggle(isOn: Binding(
-                        get: { psy.fletcherMunsonEnabled },
-                        set: { val in
-                            var next = psy
-                            next.fletcherMunsonEnabled = val
-                            store.updatePsychoacoustics(next)
-                        }
-                    )) {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("Fletcher-Munson loudness")
-                                .font(.subheadline.weight(.medium))
-                            Text("ISO 226 equal-loudness contour compensation")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        }
+        return CollapsibleGlassCard(
+            title: "Psychoacoustics",
+            symbol: "ear",
+            statusBadge: psychoStatusBadge,
+            isExpanded: false
+        ) {
+            VStack(alignment: .leading, spacing: OpenHaylouTheme.Spacing.md) {
+                // C1: Fletcher-Munson Equal Loudness
+                Toggle(isOn: Binding(
+                    get: { psy.fletcherMunsonEnabled },
+                    set: { val in
+                        var next = psy
+                        next.fletcherMunsonEnabled = val
+                        store.updatePsychoacoustics(next)
                     }
-                    .tint(OpenHaylouTheme.accent)
-
-                    if psy.fletcherMunsonEnabled {
-                        psySlider(
-                            label: "Reference SPL",
-                            valueText: "\(psy.referenceSplDb) dB",
-                            value: Binding(
-                                get: { Double(psy.referenceSplDb) },
-                                set: { v in
-                                    var next = psy
-                                    next.referenceSplDb = Int(v.rounded())
-                                    store.updatePsychoacoustics(next)
-                                }
-                            ),
-                            range: 65...95
-                        )
-                        psySlider(
-                            label: "Contour strength",
-                            valueText: "\(psy.loudnessStrengthPct)%",
-                            value: Binding(
-                                get: { Double(psy.loudnessStrengthPct) },
-                                set: { v in
-                                    var next = psy
-                                    next.loudnessStrengthPct = Int(v.rounded())
-                                    store.updatePsychoacoustics(next)
-                                }
-                            ),
-                            range: 0...100
-                        )
-                    }
-
-                    Divider()
-
-                    // C2: BS2B Crossfeed + Mid/Side Stereo Width
-                    VStack(alignment: .leading, spacing: OpenHaylouTheme.Spacing.xs) {
-                        Text("BS2B crossfeed")
+                )) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Fletcher-Munson loudness")
                             .font(.subheadline.weight(.medium))
-                        Picker("BS2B crossfeed", selection: Binding(
-                            get: { psy.bs2bPreset },
-                            set: { preset in
-                                var next = psy
-                                next.bs2bPreset = preset
-                                store.updatePsychoacoustics(next)
-                            }
-                        )) {
-                            ForEach(Bs2bCrossfeedPreset.allCases) { preset in
-                                Text(preset.title).tag(preset)
-                            }
-                        }
-                        .pickerStyle(.segmented)
+                        Text("ISO 226 equal-loudness contour compensation")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
                     }
+                }
+                .tint(OpenHaylouTheme.accent)
 
+                if psy.fletcherMunsonEnabled {
                     psySlider(
-                        label: "Mid / Side stereo width",
-                        valueText: "\(psy.midSideWidthPct)%",
+                        label: "Reference SPL",
+                        valueText: "\(psy.referenceSplDb) dB",
                         value: Binding(
-                            get: { Double(psy.midSideWidthPct) },
+                            get: { Double(psy.referenceSplDb) },
                             set: { v in
                                 var next = psy
-                                next.midSideWidthPct = Int(v.rounded())
+                                next.referenceSplDb = Int(v.rounded())
                                 store.updatePsychoacoustics(next)
                             }
                         ),
-                        range: 50...150
+                        range: 65...95
                     )
+                    psySlider(
+                        label: "Contour strength",
+                        valueText: "\(psy.loudnessStrengthPct)%",
+                        value: Binding(
+                            get: { Double(psy.loudnessStrengthPct) },
+                            set: { v in
+                                var next = psy
+                                next.loudnessStrengthPct = Int(v.rounded())
+                                store.updatePsychoacoustics(next)
+                            }
+                        ),
+                        range: 0...100
+                    )
+                }
 
-                    Divider()
+                Divider()
 
-                    // C3: Warm Tube & Psycho-Bass
-                    Toggle(isOn: Binding(
-                        get: { psy.warmTubeEnabled },
-                        set: { val in
+                // C2: BS2B Crossfeed + Mid/Side Stereo Width
+                VStack(alignment: .leading, spacing: OpenHaylouTheme.Spacing.xs) {
+                    Text("BS2B crossfeed")
+                        .font(.subheadline.weight(.medium))
+                    Picker("BS2B crossfeed", selection: Binding(
+                        get: { psy.bs2bPreset },
+                        set: { preset in
                             var next = psy
-                            next.warmTubeEnabled = val
+                            next.bs2bPreset = preset
                             store.updatePsychoacoustics(next)
                         }
                     )) {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("Warm tube harmonics")
-                                .font(.subheadline.weight(.medium))
-                            Text("Soft even-order harmonic saturation")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
+                        ForEach(Bs2bCrossfeedPreset.allCases) { preset in
+                            Text(preset.title).tag(preset)
                         }
                     }
-                    .tint(OpenHaylouTheme.accent)
+                    .pickerStyle(.segmented)
+                }
 
-                    if psy.warmTubeEnabled {
-                        psySlider(
-                            label: "Tube drive",
-                            valueText: "\(psy.warmTubeDrivePct)%",
-                            value: Binding(
-                                get: { Double(psy.warmTubeDrivePct) },
-                                set: { v in
-                                    var next = psy
-                                    next.warmTubeDrivePct = Int(v.rounded())
-                                    store.updatePsychoacoustics(next)
-                                }
-                            ),
-                            range: 0...100
-                        )
-                    }
-
-                    Toggle(isOn: Binding(
-                        get: { psy.psychoBassEnabled },
-                        set: { val in
+                psySlider(
+                    label: "Mid / Side stereo width",
+                    valueText: "\(psy.midSideWidthPct)%",
+                    value: Binding(
+                        get: { Double(psy.midSideWidthPct) },
+                        set: { v in
                             var next = psy
-                            next.psychoBassEnabled = val
+                            next.midSideWidthPct = Int(v.rounded())
                             store.updatePsychoacoustics(next)
                         }
-                    )) {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("Psycho-bass generator")
-                                .font(.subheadline.weight(.medium))
-                            Text("Sub-harmonic low-end perceived extension")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-                    .tint(OpenHaylouTheme.accent)
+                    ),
+                    range: 50...150
+                )
 
-                    if psy.psychoBassEnabled {
-                        psySlider(
-                            label: "Sub-harmonic blend",
-                            valueText: "\(psy.psychoBassBlendPct)%",
-                            value: Binding(
-                                get: { Double(psy.psychoBassBlendPct) },
-                                set: { v in
-                                    var next = psy
-                                    next.psychoBassBlendPct = Int(v.rounded())
-                                    store.updatePsychoacoustics(next)
-                                }
-                            ),
-                            range: 0...100
-                        )
-                        psySlider(
-                            label: "Crossover cutoff",
-                            valueText: "\(psy.psychoBassCutoffHz) Hz",
-                            value: Binding(
-                                get: { Double(psy.psychoBassCutoffHz) },
-                                set: { v in
-                                    var next = psy
-                                    next.psychoBassCutoffHz = Int(v.rounded())
-                                    store.updatePsychoacoustics(next)
-                                }
-                            ),
-                            range: 60...140
-                        )
+                Divider()
+
+                // C3: Warm Tube & Psycho-Bass
+                Toggle(isOn: Binding(
+                    get: { psy.warmTubeEnabled },
+                    set: { val in
+                        var next = psy
+                        next.warmTubeEnabled = val
+                        store.updatePsychoacoustics(next)
                     }
+                )) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Warm tube harmonics")
+                            .font(.subheadline.weight(.medium))
+                        Text("Soft even-order harmonic saturation")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .tint(OpenHaylouTheme.accent)
+
+                if psy.warmTubeEnabled {
+                    psySlider(
+                        label: "Tube drive",
+                        valueText: "\(psy.warmTubeDrivePct)%",
+                        value: Binding(
+                            get: { Double(psy.warmTubeDrivePct) },
+                            set: { v in
+                                var next = psy
+                                next.warmTubeDrivePct = Int(v.rounded())
+                                store.updatePsychoacoustics(next)
+                            }
+                        ),
+                        range: 0...100
+                    )
+                }
+
+                Toggle(isOn: Binding(
+                    get: { psy.psychoBassEnabled },
+                    set: { val in
+                        var next = psy
+                        next.psychoBassEnabled = val
+                        store.updatePsychoacoustics(next)
+                    }
+                )) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Psycho-bass generator")
+                            .font(.subheadline.weight(.medium))
+                        Text("Sub-harmonic low-end perceived extension")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .tint(OpenHaylouTheme.accent)
+
+                if psy.psychoBassEnabled {
+                    psySlider(
+                        label: "Sub-harmonic blend",
+                        valueText: "\(psy.psychoBassBlendPct)%",
+                        value: Binding(
+                            get: { Double(psy.psychoBassBlendPct) },
+                            set: { v in
+                                var next = psy
+                                next.psychoBassBlendPct = Int(v.rounded())
+                                store.updatePsychoacoustics(next)
+                            }
+                        ),
+                        range: 0...100
+                    )
+                    psySlider(
+                        label: "Crossover cutoff",
+                        valueText: "\(psy.psychoBassCutoffHz) Hz",
+                        value: Binding(
+                            get: { Double(psy.psychoBassCutoffHz) },
+                            set: { v in
+                                var next = psy
+                                next.psychoBassCutoffHz = Int(v.rounded())
+                                store.updatePsychoacoustics(next)
+                            }
+                        ),
+                        range: 60...140
+                    )
                 }
             }
         }
@@ -618,126 +639,132 @@ public struct ConvolverSectionView: View {
 
     public var body: some View {
         let conv = store.convolver
-        let meta = conv.loadedTaps > 0
-            ? "\(conv.loadedTaps) taps · \(conv.channels)ch · \(conv.sampleRateHz / 1000) kHz"
-            : "No IR loaded (max 1024 taps)"
+        let meta: String
+        if conv.enabled && conv.loadedTaps > 0 {
+            meta = "\(conv.loadedTaps) taps · \(conv.wetPct)%"
+        } else if conv.loadedTaps > 0 {
+            meta = "\(conv.loadedTaps) taps · Off"
+        } else {
+            meta = "Off"
+        }
 
-        return VStack(alignment: .leading, spacing: OpenHaylouTheme.Spacing.xs) {
-            OpenHaylouSectionHeader("Convolver (48 kHz IR)", trailingMeta: meta)
-
-            OpenHaylouCard(padding: OpenHaylouTheme.Spacing.md) {
-                VStack(alignment: .leading, spacing: OpenHaylouTheme.Spacing.md) {
-                    Toggle(isOn: Binding(
-                        get: { conv.enabled },
-                        set: { en in store.updateConvolverParams(enabled: en, wetPct: conv.wetPct, gainDbX10: conv.gainDbX10) }
-                    )) {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("Enable convolver")
-                                .font(.subheadline.weight(.medium))
-                            Text(conv.loadedIrName ?? "Load a stereo .wav or .irs impulse response")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        }
+        return CollapsibleGlassCard(
+            title: "Convolver (48 kHz)",
+            symbol: "waveform.and.magnifyingglass",
+            statusBadge: meta,
+            isExpanded: false
+        ) {
+            VStack(alignment: .leading, spacing: OpenHaylouTheme.Spacing.md) {
+                Toggle(isOn: Binding(
+                    get: { conv.enabled },
+                    set: { en in store.updateConvolverParams(enabled: en, wetPct: conv.wetPct, gainDbX10: conv.gainDbX10) }
+                )) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Enable convolver")
+                            .font(.subheadline.weight(.medium))
+                        Text(conv.loadedIrName ?? "Load a stereo .wav or .irs impulse response")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
                     }
-                    .tint(OpenHaylouTheme.accent)
+                }
+                .tint(OpenHaylouTheme.accent)
 
-                    // Built-in studio room presets (0x16 [0x05, preset_id])
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        LiquidGlassGroup(spacing: OpenHaylouTheme.Spacing.xs) {
-                            HStack(spacing: OpenHaylouTheme.Spacing.xs) {
-                                ForEach(ConvolverBuiltinPreset.allCases) { preset in
-                                    let isActive = conv.enabled && conv.loadedIrName == preset.title
-                                    Button(preset.title) {
-                                        store.loadConvolverBuiltinPreset(preset)
-                                    }
-                                    .font(.caption.weight(.medium))
-                                    .foregroundStyle(isActive ? OpenHaylouTheme.accent : .primary)
-                                    .padding(.horizontal, 12)
-                                    .padding(.vertical, 7)
-                                    .liquidGlassCapsule(isSelected: isActive, interactive: true)
-                                    .buttonStyle(.plain)
-                                }
-                            }
-                        }
-                    }
-
+                // Built-in studio room presets (0x16 [0x05, preset_id])
+                ScrollView(.horizontal, showsIndicators: false) {
                     LiquidGlassGroup(spacing: OpenHaylouTheme.Spacing.xs) {
                         HStack(spacing: OpenHaylouTheme.Spacing.xs) {
-                            Button {
-                                isImportingIr = true
-                            } label: {
-                                Label("Choose .wav / .irs", systemImage: "waveform.path.badge.plus")
-                                    .font(.footnote.weight(.medium))
-                                    .foregroundStyle(OpenHaylouTheme.accent)
-                                    .padding(.horizontal, 12)
-                                    .padding(.vertical, 7)
-                                    .liquidGlassCapsule(isSelected: true, interactive: true)
-                            }
-                            .buttonStyle(.plain)
-
-                            if conv.loadedTaps > 0 {
-                                Button("Clear") {
-                                    store.clearConvolverIr()
+                            ForEach(ConvolverBuiltinPreset.allCases) { preset in
+                                let isActive = conv.enabled && conv.loadedIrName == preset.title
+                                Button(preset.title) {
+                                    store.loadConvolverBuiltinPreset(preset)
                                 }
-                                .font(.footnote.weight(.medium))
-                                .foregroundStyle(.secondary)
+                                .font(.caption.weight(.medium))
+                                .foregroundStyle(isActive ? OpenHaylouTheme.accent : .primary)
                                 .padding(.horizontal, 12)
                                 .padding(.vertical, 7)
-                                .liquidGlassCapsule(isSelected: false, interactive: true)
+                                .liquidGlassCapsule(isSelected: isActive, interactive: true)
                                 .buttonStyle(.plain)
                             }
                         }
                     }
+                }
 
-                    VStack(alignment: .leading, spacing: 2) {
-                        HStack {
-                            Text("Wet / Dry mix")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                            Spacer()
-                            Text("\(conv.wetPct)%")
-                                .font(.caption.weight(.medium).monospacedDigit())
+                LiquidGlassGroup(spacing: OpenHaylouTheme.Spacing.xs) {
+                    HStack(spacing: OpenHaylouTheme.Spacing.xs) {
+                        Button {
+                            isImportingIr = true
+                        } label: {
+                            Label("Choose .wav / .irs", systemImage: "waveform.path.badge.plus")
+                                .font(.footnote.weight(.medium))
+                                .foregroundStyle(OpenHaylouTheme.accent)
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 7)
+                                .liquidGlassCapsule(isSelected: true, interactive: true)
                         }
-                        Slider(
-                            value: Binding(
-                                get: { Double(conv.wetPct) },
-                                set: { v in
-                                    store.updateConvolverParams(
-                                        enabled: conv.enabled,
-                                        wetPct: Int(v.rounded()),
-                                        gainDbX10: conv.gainDbX10
-                                    )
-                                }
-                            ),
-                            in: 0...100
-                        )
-                        .tint(OpenHaylouTheme.accent)
-                    }
+                        .buttonStyle(.plain)
 
-                    VStack(alignment: .leading, spacing: 2) {
-                        HStack {
-                            Text("Output trim")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                            Spacer()
-                            Text(String(format: "%+.1f dB", Double(conv.gainDbX10) / 10.0))
-                                .font(.caption.weight(.medium).monospacedDigit())
+                        if conv.loadedTaps > 0 {
+                            Button("Clear") {
+                                store.clearConvolverIr()
+                            }
+                            .font(.footnote.weight(.medium))
+                            .foregroundStyle(.secondary)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 7)
+                            .liquidGlassCapsule(isSelected: false, interactive: true)
+                            .buttonStyle(.plain)
                         }
-                        Slider(
-                            value: Binding(
-                                get: { Double(conv.gainDbX10) / 10.0 },
-                                set: { v in
-                                    store.updateConvolverParams(
-                                        enabled: conv.enabled,
-                                        wetPct: conv.wetPct,
-                                        gainDbX10: Int((v * 10.0).rounded())
-                                    )
-                                }
-                            ),
-                            in: -12...6
-                        )
-                        .tint(OpenHaylouTheme.accent)
                     }
+                }
+
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack {
+                        Text("Wet / Dry mix")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        Text("\(conv.wetPct)%")
+                            .font(.caption.weight(.medium).monospacedDigit())
+                    }
+                    Slider(
+                        value: Binding(
+                            get: { Double(conv.wetPct) },
+                            set: { v in
+                                store.updateConvolverParams(
+                                    enabled: conv.enabled,
+                                    wetPct: Int(v.rounded()),
+                                    gainDbX10: conv.gainDbX10
+                                )
+                            }
+                        ),
+                        in: 0...100
+                    )
+                    .tint(OpenHaylouTheme.accent)
+                }
+
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack {
+                        Text("Output trim")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        Text(String(format: "%+.1f dB", Double(conv.gainDbX10) / 10.0))
+                            .font(.caption.weight(.medium).monospacedDigit())
+                    }
+                    Slider(
+                        value: Binding(
+                            get: { Double(conv.gainDbX10) / 10.0 },
+                            set: { v in
+                                store.updateConvolverParams(
+                                    enabled: conv.enabled,
+                                    wetPct: conv.wetPct,
+                                    gainDbX10: Int((v * 10.0).rounded())
+                                )
+                            }
+                        ),
+                        in: -12...6
+                    )
+                    .tint(OpenHaylouTheme.accent)
                 }
             }
         }
@@ -769,190 +796,193 @@ public struct PeripheralsSectionView: View {
 
     public var body: some View {
         let per = store.peripherals
-        return VStack(alignment: .leading, spacing: OpenHaylouTheme.Spacing.xs) {
-            OpenHaylouSectionHeader("Sensors, palm touch & LED")
+        let status = "LED \(per.ledMode.title)" + (per.palmTransparencyEnabled ? " · Palm" : "")
 
-            OpenHaylouCard(padding: OpenHaylouTheme.Spacing.md) {
-                VStack(alignment: .leading, spacing: OpenHaylouTheme.Spacing.md) {
-                    Toggle("Palm-to-Transparency", isOn: Binding(
-                        get: { per.palmTransparencyEnabled },
-                        set: { v in
-                            var next = per
-                            next.palmTransparencyEnabled = v
-                            store.updatePeripherals(next)
-                        }
-                    ))
-                    .font(.subheadline.weight(.medium))
-                    .tint(OpenHaylouTheme.accent)
-
-                    Toggle("Duck media on palm hold", isOn: Binding(
-                        get: { per.palmDuckMedia },
-                        set: { v in
-                            var next = per
-                            next.palmDuckMedia = v
-                            store.updatePeripherals(next)
-                        }
-                    ))
-                    .font(.subheadline)
-                    .tint(OpenHaylouTheme.accent)
-
-                    VStack(alignment: .leading, spacing: 2) {
-                        let shownDuck = Int((draftPalmDuck ?? Double(per.palmDuckPct)).rounded())
-                        HStack {
-                            Text("Palm duck level")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                            Spacer()
-                            Text("\(shownDuck)%")
-                                .font(.caption.weight(.medium).monospacedDigit())
-                        }
-                        Slider(
-                            value: Binding(
-                                get: { draftPalmDuck ?? Double(per.palmDuckPct) },
-                                set: { draftPalmDuck = $0 }
-                            ),
-                            in: 0...100,
-                            onEditingChanged: { editing in
-                                if !editing, let committed = draftPalmDuck {
-                                    draftPalmDuck = nil
-                                    var next = per
-                                    next.palmDuckPct = Int(committed.rounded())
-                                    store.updatePeripherals(next)
-                                }
-                            }
-                        )
-                        .tint(OpenHaylouTheme.accent)
+        return CollapsibleGlassCard(
+            title: "Sensors, Palm Touch & LED",
+            symbol: "hand.wave",
+            statusBadge: status,
+            isExpanded: false
+        ) {
+            VStack(alignment: .leading, spacing: OpenHaylouTheme.Spacing.md) {
+                Toggle("Palm-to-Transparency", isOn: Binding(
+                    get: { per.palmTransparencyEnabled },
+                    set: { v in
+                        var next = per
+                        next.palmTransparencyEnabled = v
+                        store.updatePeripherals(next)
                     }
+                ))
+                .font(.subheadline.weight(.medium))
+                .tint(OpenHaylouTheme.accent)
 
-                    Divider()
+                Toggle("Duck media on palm hold", isOn: Binding(
+                    get: { per.palmDuckMedia },
+                    set: { v in
+                        var next = per
+                        next.palmDuckMedia = v
+                        store.updatePeripherals(next)
+                    }
+                ))
+                .font(.subheadline)
+                .tint(OpenHaylouTheme.accent)
 
-                    VStack(alignment: .leading, spacing: OpenHaylouTheme.Spacing.xs) {
-                        Text("Status LED")
-                            .font(.subheadline.weight(.medium))
-                        Picker("Status LED", selection: Binding(
-                            get: { per.ledMode },
-                            set: { m in
-                                var next = per
-                                next.ledMode = m
-                                store.updatePeripherals(next)
-                            }
-                        )) {
-                            ForEach(LedIndicatorMode.allCases) { mode in
-                                Text(mode.title).tag(mode)
-                            }
-                        }
-                        .pickerStyle(.segmented)
-
-                        Text(per.ledMode.subtitle)
+                VStack(alignment: .leading, spacing: 2) {
+                    let shownDuck = Int((draftPalmDuck ?? Double(per.palmDuckPct)).rounded())
+                    HStack {
+                        Text("Palm duck level")
                             .font(.caption)
                             .foregroundStyle(.secondary)
-
-                        if per.ledMode != .offSilent {
-                            Toggle("White LED", isOn: Binding(
-                                get: { per.ledWhiteEnabled },
-                                set: { v in
-                                    var next = per
-                                    next.ledWhiteEnabled = v
-                                    store.updatePeripherals(next)
-                                }
-                            ))
-                            .font(.subheadline)
-                            .tint(OpenHaylouTheme.accent)
-
-                            Toggle("Red LED", isOn: Binding(
-                                get: { per.ledRedEnabled },
-                                set: { v in
-                                    var next = per
-                                    next.ledRedEnabled = v
-                                    store.updatePeripherals(next)
-                                }
-                            ))
-                            .font(.subheadline)
-                            .tint(OpenHaylouTheme.accent)
-
-                            VStack(alignment: .leading, spacing: 2) {
-                                let shownBright = Int((draftLedBrightness ?? Double(per.ledBrightnessPct)).rounded())
-                                HStack {
-                                    Text("LED brightness")
-                                        .font(.caption)
-                                        .foregroundStyle(.secondary)
-                                    Spacer()
-                                    Text("\(shownBright)%")
-                                        .font(.caption.weight(.medium).monospacedDigit())
-                                }
-                                Slider(
-                                    value: Binding(
-                                        get: { draftLedBrightness ?? Double(per.ledBrightnessPct) },
-                                        set: { draftLedBrightness = $0 }
-                                    ),
-                                    in: 5...100,
-                                    step: 5,
-                                    onEditingChanged: { editing in
-                                        if !editing, let committed = draftLedBrightness {
-                                            draftLedBrightness = nil
-                                            var next = per
-                                            next.ledBrightnessPct = Int(committed.rounded())
-                                            store.updatePeripherals(next)
-                                        }
-                                    }
-                                )
-                                .tint(OpenHaylouTheme.accent)
+                        Spacer()
+                        Text("\(shownDuck)%")
+                            .font(.caption.weight(.medium).monospacedDigit())
+                    }
+                    Slider(
+                        value: Binding(
+                            get: { draftPalmDuck ?? Double(per.palmDuckPct) },
+                            set: { draftPalmDuck = $0 }
+                        ),
+                        in: 0...100,
+                        onEditingChanged: { editing in
+                            if !editing, let committed = draftPalmDuck {
+                                draftPalmDuck = nil
+                                var next = per
+                                next.palmDuckPct = Int(committed.rounded())
+                                store.updatePeripherals(next)
                             }
+                        }
+                    )
+                    .tint(OpenHaylouTheme.accent)
+                }
+
+                Divider()
+
+                VStack(alignment: .leading, spacing: OpenHaylouTheme.Spacing.xs) {
+                    Text("Status LED")
+                        .font(.subheadline.weight(.medium))
+                    Picker("Status LED", selection: Binding(
+                        get: { per.ledMode },
+                        set: { m in
+                            var next = per
+                            next.ledMode = m
+                            store.updatePeripherals(next)
+                        }
+                    )) {
+                        ForEach(LedIndicatorMode.allCases) { mode in
+                            Text(mode.title).tag(mode)
                         }
                     }
+                    .pickerStyle(.segmented)
 
-                    Divider()
+                    Text(per.ledMode.subtitle)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
 
-                    Toggle("IMU wear detection", isOn: Binding(
-                        get: { per.imuWearEnabled },
-                        set: { v in
-                            var next = per
-                            next.imuWearEnabled = v
-                            store.updatePeripherals(next)
-                        }
-                    ))
-                    .font(.subheadline.weight(.medium))
-                    .tint(OpenHaylouTheme.accent)
-
-                    Toggle("Head-shake Speak-to-Chat gate", isOn: Binding(
-                        get: { per.imuHeadShakeStcGate },
-                        set: { v in
-                            var next = per
-                            next.imuHeadShakeStcGate = v
-                            store.updatePeripherals(next)
-                        }
-                    ))
-                    .font(.subheadline)
-                    .tint(OpenHaylouTheme.accent)
-
-                    VStack(alignment: .leading, spacing: 2) {
-                        let shownAutoOff = Int((draftAutoOff ?? Double(per.autoOffMinutes)).rounded())
-                        HStack {
-                            Text("Auto sleep")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                            Spacer()
-                            Text(shownAutoOff == 0 ? "Off" : "\(shownAutoOff) min")
-                                .font(.caption.weight(.medium).monospacedDigit())
-                        }
-                        Slider(
-                            value: Binding(
-                                get: { draftAutoOff ?? Double(per.autoOffMinutes) },
-                                set: { draftAutoOff = $0 }
-                            ),
-                            in: 0...120,
-                            step: 5,
-                            onEditingChanged: { editing in
-                                if !editing, let committed = draftAutoOff {
-                                    draftAutoOff = nil
-                                    var next = per
-                                    next.autoOffMinutes = Int(committed.rounded())
-                                    store.updatePeripherals(next)
-                                }
+                    if per.ledMode != .offSilent {
+                        Toggle("White LED", isOn: Binding(
+                            get: { per.ledWhiteEnabled },
+                            set: { v in
+                                var next = per
+                                next.ledWhiteEnabled = v
+                                store.updatePeripherals(next)
                             }
-                        )
+                        ))
+                        .font(.subheadline)
                         .tint(OpenHaylouTheme.accent)
+
+                        Toggle("Red LED", isOn: Binding(
+                            get: { per.ledRedEnabled },
+                            set: { v in
+                                var next = per
+                                next.ledRedEnabled = v
+                                store.updatePeripherals(next)
+                            }
+                        ))
+                        .font(.subheadline)
+                        .tint(OpenHaylouTheme.accent)
+
+                        VStack(alignment: .leading, spacing: 2) {
+                            let shownBright = Int((draftLedBrightness ?? Double(per.ledBrightnessPct)).rounded())
+                            HStack {
+                                Text("LED brightness")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                Spacer()
+                                Text("\(shownBright)%")
+                                    .font(.caption.weight(.medium).monospacedDigit())
+                            }
+                            Slider(
+                                value: Binding(
+                                    get: { draftLedBrightness ?? Double(per.ledBrightnessPct) },
+                                    set: { draftLedBrightness = $0 }
+                                ),
+                                in: 5...100,
+                                step: 5,
+                                onEditingChanged: { editing in
+                                    if !editing, let committed = draftLedBrightness {
+                                        draftLedBrightness = nil
+                                        var next = per
+                                        next.ledBrightnessPct = Int(committed.rounded())
+                                        store.updatePeripherals(next)
+                                    }
+                                }
+                            )
+                            .tint(OpenHaylouTheme.accent)
+                        }
                     }
+                }
+
+                Divider()
+
+                Toggle("IMU wear detection", isOn: Binding(
+                    get: { per.imuWearEnabled },
+                    set: { v in
+                        var next = per
+                        next.imuWearEnabled = v
+                        store.updatePeripherals(next)
+                    }
+                ))
+                .font(.subheadline.weight(.medium))
+                .tint(OpenHaylouTheme.accent)
+
+                Toggle("Head-shake Speak-to-Chat gate", isOn: Binding(
+                    get: { per.imuHeadShakeStcGate },
+                    set: { v in
+                        var next = per
+                        next.imuHeadShakeStcGate = v
+                        store.updatePeripherals(next)
+                    }
+                ))
+                .font(.subheadline)
+                .tint(OpenHaylouTheme.accent)
+
+                VStack(alignment: .leading, spacing: 2) {
+                    let shownAutoOff = Int((draftAutoOff ?? Double(per.autoOffMinutes)).rounded())
+                    HStack {
+                        Text("Auto sleep")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        Text(shownAutoOff == 0 ? "Off" : "\(shownAutoOff) min")
+                            .font(.caption.weight(.medium).monospacedDigit())
+                    }
+                    Slider(
+                        value: Binding(
+                            get: { draftAutoOff ?? Double(per.autoOffMinutes) },
+                            set: { draftAutoOff = $0 }
+                        ),
+                        in: 0...120,
+                        step: 5,
+                        onEditingChanged: { editing in
+                            if !editing, let committed = draftAutoOff {
+                                draftAutoOff = nil
+                                var next = per
+                                next.autoOffMinutes = Int(committed.rounded())
+                                store.updatePeripherals(next)
+                            }
+                        }
+                    )
+                    .tint(OpenHaylouTheme.accent)
                 }
             }
         }

@@ -46,13 +46,16 @@ public struct OpenHaylouRootView: View {
     @State private var selectedSection: OpenHaylouNavigationSection? = .control
     @State private var activeCompactTab: OpenHaylouNavigationSection = .control
     @State private var isShowingConnectionSheet = false
+    @State private var isShowingUpdateSheet = false
 
     public init(store: OpenHaylouDeviceStore) {
         self.store = store
     }
 
     private var hasCompactAudioTab: Bool {
-        store.capabilities.hasAudioConnectivityFeatures || store.capabilities.supportsTouchGestures
+        store.capabilities.hasAudioConnectivityFeatures
+            || store.capabilities.supportsTouchGestures
+            || store.capabilities.supportsTouchSleepMode
     }
 
     public var body: some View {
@@ -68,17 +71,42 @@ public struct OpenHaylouRootView: View {
         .sheet(isPresented: $isShowingConnectionSheet) {
             ConnectionSheetView(store: store)
         }
+        .sheet(isPresented: $isShowingUpdateSheet) {
+            if let summary = store.availableUpdates {
+                UpdateAvailableSheetView(store: store, summary: summary)
+            }
+        }
         .onChange(of: store.activeDevice?.id) { _, _ in
             normalizeSelectionForCapabilities()
         }
         .safeAreaInset(edge: .top) {
-            if store.crashDump.present && !store.crashDump.dismissed {
-                CrashDumpNoticeBanner(crash: store.crashDump) {
-                    store.dismissCrashDump()
+            VStack(spacing: OpenHaylouTheme.Spacing.xs) {
+                if store.crashDump.present && !store.crashDump.dismissed {
+                    CrashDumpNoticeBanner(crash: store.crashDump) {
+                        withAnimation(OpenHaylouTheme.controlAnimation) {
+                            store.dismissCrashDump()
+                        }
+                    }
+                    .transition(.opacity.combined(with: .move(edge: .top)))
                 }
-                .padding(.horizontal, OpenHaylouTheme.Spacing.md)
-                .padding(.top, OpenHaylouTheme.Spacing.xs)
+
+                if store.shouldShowUpdateBanner, let summary = store.availableUpdates {
+                    UpdateNoticeBanner(
+                        summary: summary,
+                        onReview: { isShowingUpdateSheet = true },
+                        onDismiss: {
+                            withAnimation(OpenHaylouTheme.controlAnimation) {
+                                store.dismissUpdateBannerForSession()
+                            }
+                        }
+                    )
+                    .transition(.opacity.combined(with: .move(edge: .top)))
+                }
             }
+            .padding(.horizontal, OpenHaylouTheme.Spacing.md)
+            .padding(.top, OpenHaylouTheme.Spacing.xs)
+            .animation(OpenHaylouTheme.panelAnimation, value: store.crashDump.dismissed)
+            .animation(OpenHaylouTheme.panelAnimation, value: store.shouldShowUpdateBanner)
         }
         .safeAreaInset(edge: .bottom) {
             if let banner = store.lastBannerMessage {
@@ -91,7 +119,9 @@ public struct OpenHaylouRootView: View {
                         .lineLimit(2)
                     Spacer()
                     Button {
-                        store.lastBannerMessage = nil
+                        withAnimation(OpenHaylouTheme.controlAnimation) {
+                            store.lastBannerMessage = nil
+                        }
                     } label: {
                         Image(systemName: "xmark")
                             .font(.caption.weight(.semibold))
@@ -105,8 +135,10 @@ public struct OpenHaylouRootView: View {
                 .liquidGlassCapsule(interactive: false)
                 .padding(.horizontal, OpenHaylouTheme.Spacing.md)
                 .padding(.bottom, OpenHaylouTheme.Spacing.xs)
+                .transition(.opacity.combined(with: .move(edge: .bottom)))
             }
         }
+        .animation(OpenHaylouTheme.controlAnimation, value: store.lastBannerMessage)
     }
 
     private func normalizeSelectionForCapabilities() {
@@ -122,7 +154,9 @@ public struct OpenHaylouRootView: View {
         if selectedSection == .connectivity && !store.capabilities.hasAudioConnectivityFeatures {
             selectedSection = .control
         }
-        if selectedSection == .gestures && !store.capabilities.supportsTouchGestures {
+        if selectedSection == .gestures
+            && !store.capabilities.supportsTouchGestures
+            && !store.capabilities.supportsTouchSleepMode {
             selectedSection = .control
         }
     }
@@ -148,7 +182,7 @@ public struct OpenHaylouRootView: View {
                             Label(OpenHaylouNavigationSection.connectivity.title, systemImage: OpenHaylouNavigationSection.connectivity.symbolName)
                         }
                     }
-                    if store.capabilities.supportsTouchGestures {
+                    if store.capabilities.supportsTouchGestures || store.capabilities.supportsTouchSleepMode {
                         NavigationLink(value: OpenHaylouNavigationSection.gestures) {
                             Label(OpenHaylouNavigationSection.gestures.title, systemImage: OpenHaylouNavigationSection.gestures.symbolName)
                         }

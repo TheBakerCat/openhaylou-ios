@@ -1607,6 +1607,340 @@ struct OpenHaylouKitTests {
         await store.disconnect()
     }
 
+    @Test("Stock GestureAction wire codes, SingleTap trigger, no fake S40 gestures, and Touch Sleep Mode")
+    @MainActor
+    func stockTouchWireMappingAndTouchSleepMode() async throws {
+        // 1. Verify exact V1.5.8 / CPhon wire codes
+        #expect(CPhonCoreClient.toCTrigger(.singleTap) == UInt8(PHON_OH_GESTURE_SINGLE_TAP.rawValue))
+        #expect(CPhonCoreClient.toCTrigger(.doubleTap) == UInt8(PHON_OH_GESTURE_DOUBLE_TAP.rawValue))
+        #expect(CPhonCoreClient.toCTrigger(.tripleTap) == UInt8(PHON_OH_GESTURE_TRIPLE_TAP.rawValue))
+        #expect(CPhonCoreClient.toCTrigger(.longPress) == UInt8(PHON_OH_GESTURE_LONG_PRESS.rawValue))
+
+        #expect(CPhonCoreClient.toCAction(.voiceAssistant) == 0x00)
+        #expect(CPhonCoreClient.toCAction(.playPause) == 0x01)
+        #expect(CPhonCoreClient.toCAction(.previousTrack) == 0x02)
+        #expect(CPhonCoreClient.toCAction(.nextTrack) == 0x03)
+        #expect(CPhonCoreClient.toCAction(.volumeUp) == 0x04)
+        #expect(CPhonCoreClient.toCAction(.volumeDown) == 0x05)
+        #expect(CPhonCoreClient.toCAction(.cycleListeningMode) == 0x06)
+        #expect(CPhonCoreClient.toCAction(.gameModeToggle) == 0x07)
+        #expect(CPhonCoreClient.toCAction(.none) == 0xFF)
+
+        for action in GestureAction.allCases {
+            #expect(CPhonCoreClient.fromCAction(CPhonCoreClient.toCAction(action)) == action)
+        }
+        for trigger in GestureTrigger.allCases {
+            #expect(CPhonCoreClient.fromCTrigger(CPhonCoreClient.toCTrigger(trigger)) == trigger)
+        }
+
+        // 2. Stock S40 does NOT support touch gestures -> gestures must be empty (no fake s40Defaults)
+        let core = CPhonCoreClient()
+        let s40Snap = try await core.connectSimulatedModel(modelId: UInt16(PHON_MODEL_S40.rawValue))
+        #expect(s40Snap.capabilities.supportsTouchGestures == false)
+        #expect(s40Snap.gestures.isEmpty)
+
+        // 3. Touch-capable + touch-sleep-mode-capable model (e.g. Mori Pro) round-trips gestures & sleep mode
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("openhaylou-ios-touch-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let store = OpenHaylouDeviceStore(
+            coreClient: core,
+            presetStore: CustomPresetStore(storageURL: tempDir.appendingPathComponent("presets.json"))
+        )
+        let moriModel = try #require(store.catalogModels.first(where: { $0.modelId == UInt16(PHON_MODEL_MORI_PRO.rawValue) }))
+        await store.connectDemoModel(moriModel)
+        #expect(store.capabilities.supportsTouchGestures == true)
+        #expect(store.capabilities.supportsTouchSleepMode == true)
+        #expect(!store.gestures.isEmpty)
+
+        await store.updateGesture(side: .left, trigger: .singleTap, action: .volumeDown)
+        await store.updateGesture(side: .right, trigger: .singleTap, action: .volumeUp)
+        #expect(store.gestures.first(where: { $0.side == .left && $0.trigger == .singleTap })?.action == .volumeDown)
+        #expect(store.gestures.first(where: { $0.side == .right && $0.trigger == .singleTap })?.action == .volumeUp)
+
+        await store.setTouchSleepMode(true)
+        #expect(store.touchSleepModeEnabled == true)
+        await store.setTouchSleepMode(false)
+        #expect(store.touchSleepModeEnabled == false)
+
+        await store.disconnect()
+    }
+
+    @Test("Phon BuildInfo, Bank Switch, and Combined Device Logs + Crash Dumps")
+    @MainActor
+    func phonBuildInfoBankSwitchAndDeviceLogs() async throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("openhaylou-ios-phon-diag-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let suiteName = "phon_diag_test_\(UUID().uuidString)"
+        let appDefaults = UserDefaults(suiteName: suiteName)!
+        defer { appDefaults.removePersistentDomain(forName: suiteName) }
+
+        let store = OpenHaylouDeviceStore(
+            coreClient: CPhonCoreClient(),
+            presetStore: CustomPresetStore(storageURL: tempDir.appendingPathComponent("presets.json")),
+            appDefaults: appDefaults
+        )
+        await store.connectSimulatedPhon()
+
+        #expect(store.capabilities.supportsBuildInfo == true)
+        #expect(store.capabilities.supportsBankSwitch == true)
+        #expect(store.capabilities.supportsDeviceLogs == true)
+        let bi = try #require(store.phonBuildInfo)
+        #expect(bi.versionString == "0.2.0-sim")
+        #expect(bi.modelName == "Haylou S40")
+        #expect(bi.activeBank == 1)
+        #expect(store.identity.modelDisplayName == "Haylou S40")
+        #expect(store.identity.firmwareVersion == "0.2.0-sim")
+
+        // Switch bank -> active bank updates to Bank 2
+        await store.switchPhonBank(to: 2)
+        #expect(store.phonBuildInfo?.activeBank == 2)
+        #expect(store.phonActiveBank == 2)
+
+        // Fetch logs returns runtime log entries cleanly
+        let logs = try await store.fetchDeviceLogs()
+        #expect(!logs.isEmpty)
+        #expect(logs.contains { $0.category == .runtime })
+        #expect(logs.allSatisfy { $0.uptimeMs != nil })
+
+        await store.disconnect()
+    }
+
+    @Test("Dismissed crash fingerprint persists across reconnects and Pro PEQ revert until a new crash")
+    @MainActor
+    func dismissedCrashFingerprintPersistence() async throws {
+        final class MockCrashCoreClient: OpenHaylouCoreClient, @unchecked Sendable {
+            private let lock = NSLock()
+            var currentCrash: CrashDumpSummary?
+
+            func catalogModels() -> [HaylouCatalogModel] { [] }
+            func resolveModel(pid: UInt16) -> (name: String, formFactor: DeviceFormFactor, capabilities: DeviceCapabilities) {
+                ("Haylou S40", .headset, .s40Default)
+            }
+            func setStateObserver(_ observer: (@Sendable (CoreSessionSnapshot) -> Void)?) {}
+            func connectSimulatedS40() async throws -> CoreSessionSnapshot { CoreSessionSnapshot() }
+            func connectSimulatedModel(modelId: UInt16) async throws -> CoreSessionSnapshot { CoreSessionSnapshot() }
+            func connectSimulatedPhon() async throws -> CoreSessionSnapshot {
+                CoreSessionSnapshot(capabilities: DeviceCapabilities(isPhon: true), firmwareFlavor: .phon)
+            }
+            func attachPlatformTransport(_ transport: OpenHaylouPlatformTransport, pid: UInt16, deviceName: String) async throws -> CoreSessionSnapshot { CoreSessionSnapshot() }
+            func disconnect() async {}
+            func refreshAllState() async throws -> CoreSessionSnapshot { CoreSessionSnapshot() }
+            func setListeningMode(_ mode: ListeningMode) async throws -> CoreSessionSnapshot { CoreSessionSnapshot() }
+            func setAncLevel(_ level: NoiseReductionLevel) async throws -> CoreSessionSnapshot { CoreSessionSnapshot() }
+            func setWindNoiseReduction(_ enabled: Bool) async throws -> CoreSessionSnapshot { CoreSessionSnapshot() }
+            func setBuiltInEqPreset(_ preset: BuiltInEqPreset) async throws -> CoreSessionSnapshot { CoreSessionSnapshot() }
+            func setSoundMarketPreset(_ preset: SoundMarketPreset) async throws -> CoreSessionSnapshot { CoreSessionSnapshot() }
+            func setCustomEqualizerGains(_ gainsDb: [Int8]) async throws -> CoreSessionSnapshot { CoreSessionSnapshot() }
+            func setSpatialAudioMode(_ mode: SpatialAudioMode) async throws -> CoreSessionSnapshot { CoreSessionSnapshot() }
+            func setSpatialAudioScene(_ scene: SpatialAudioScene) async throws -> CoreSessionSnapshot { CoreSessionSnapshot() }
+            func setGameMode(_ enabled: Bool) async throws -> CoreSessionSnapshot { CoreSessionSnapshot() }
+            func setMultipoint(_ enabled: Bool) async throws -> CoreSessionSnapshot { CoreSessionSnapshot() }
+            func setLdac(_ enabled: Bool) async throws -> CoreSessionSnapshot { CoreSessionSnapshot() }
+            func setGesture(side: EarSide, trigger: GestureTrigger, action: GestureAction) async throws -> CoreSessionSnapshot { CoreSessionSnapshot() }
+            func setBluetoothName(_ name: String) async throws -> CoreSessionSnapshot { CoreSessionSnapshot() }
+            func setFindDeviceRinging(_ ringing: Bool) async throws -> CoreSessionSnapshot { CoreSessionSnapshot() }
+            func setWearDetection(_ enabled: Bool) async throws -> CoreSessionSnapshot { CoreSessionSnapshot() }
+            func setAutoOffTimer(_ option: AutoOffTimerOption) async throws -> CoreSessionSnapshot { CoreSessionSnapshot() }
+            func factoryReset() async throws -> CoreSessionSnapshot { CoreSessionSnapshot() }
+            func verifyUfwData(_ data: Data, fileName: String) throws -> UfwVerificationReport { fatalError("unused") }
+            func runOtaUpdate(ufwData: Data, onProgress: @escaping @Sendable (OtaCoordinatorPhase) -> Void) async throws -> CoreSessionSnapshot { CoreSessionSnapshot() }
+            func readCrashDump() async -> CrashDumpSummary? { lock.withLock { currentCrash } }
+        }
+
+        let suiteName = "phon_crash_fp_test_\(UUID().uuidString)"
+        let appDefaults = UserDefaults(suiteName: suiteName)!
+        defer { appDefaults.removePersistentDomain(forName: suiteName) }
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("openhaylou-ios-crashfp-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let mock = MockCrashCoreClient()
+        let crashA = CrashDumpSummary.from(
+            present: true, crcValid: true, uptimeMs: 42_000, activeBankBase: 0x0410_0000,
+            reti: 0x1111, rets: 0x2222, psr: 0x33, lastLog: "crash-A"
+        )
+        mock.currentCrash = crashA
+
+        let store = OpenHaylouDeviceStore(
+            coreClient: mock,
+            presetStore: CustomPresetStore(storageURL: tempDir.appendingPathComponent("presets.json")),
+            proEqDefaults: appDefaults,
+            appDefaults: appDefaults
+        )
+        await store.connectSimulatedPhon()
+        #expect(store.crashDump.present == true)
+        #expect(store.crashDump.dismissed == false)
+
+        store.dismissCrashDump()
+        #expect(store.crashDump.dismissed == true)
+        #expect(appDefaults.string(forKey: OpenHaylouDeviceStore.dismissedCrashFingerprintKey) == crashA.fingerprint)
+
+        // Simulating Pro PEQ revert or reconnect with same crash keeps dismissed == true
+        await store.checkSilentCrashDump()
+        #expect(store.crashDump.dismissed == true)
+
+        let store2 = OpenHaylouDeviceStore(
+            coreClient: mock,
+            presetStore: CustomPresetStore(storageURL: tempDir.appendingPathComponent("presets2.json")),
+            proEqDefaults: appDefaults,
+            appDefaults: appDefaults
+        )
+        await store2.connectSimulatedPhon()
+        #expect(store2.crashDump.present == true)
+        #expect(store2.crashDump.dismissed == true)
+
+        // Brand-new crash re-surfaces banner
+        let crashB = CrashDumpSummary.from(
+            present: true, crcValid: true, uptimeMs: 99_000, activeBankBase: 0x0410_0000,
+            reti: 0x4444, rets: 0x5555, psr: 0x66, lastLog: "crash-B"
+        )
+        mock.currentCrash = crashB
+        await store2.checkSilentCrashDump()
+        #expect(store2.crashDump.present == true)
+        #expect(store2.crashDump.dismissed == false)
+    }
+
+    @Test("GitHubReleaseUpdater semver comparison, interval gating, and strict SHA256SUMS.txt verification")
+    func githubReleaseUpdaterSemverAndSha256() async throws {
+        // 1. Semver parsing & comparison
+        let v020 = try #require(SemanticVersion(parsing: "0.2.0"))
+        let v030 = try #require(SemanticVersion(parsing: "v0.3.0"))
+        let v030Rc = try #require(SemanticVersion(parsing: "v0.3.0-rc.1"))
+        #expect(v030 > v020)
+        #expect(v030 > v030Rc)
+        #expect(v030Rc > v020)
+
+        // 2. Mock URLProtocol verifying zero requests when Off / Manual Only & strict SHA-256 checking
+        final class MockURLProtocol: URLProtocol, @unchecked Sendable {
+            nonisolated(unsafe) static var handler: ((URLRequest) throws -> (HTTPURLResponse, Data))?
+            nonisolated(unsafe) static var requestCount = 0
+
+            override class func canInit(with request: URLRequest) -> Bool { true }
+            override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+            override func startLoading() {
+                Self.requestCount += 1
+                guard let handler = Self.handler else {
+                    client?.urlProtocol(self, didFailWithError: URLError(.badURL))
+                    return
+                }
+                do {
+                    let (rsp, data) = try handler(request)
+                    client?.urlProtocol(self, didReceive: rsp, cacheStoragePolicy: .notAllowed)
+                    client?.urlProtocol(self, didLoad: data)
+                    client?.urlProtocolDidFinishLoading(self)
+                } catch {
+                    client?.urlProtocol(self, didFailWithError: error)
+                }
+            }
+            override func stopLoading() {}
+        }
+
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.protocolClasses = [MockURLProtocol.self]
+        let session = URLSession(configuration: cfg)
+
+        let suiteName = "phon_updater_test_\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let firmwarePayload = Data("PHONOTA-TEST-BINARY-PAYLOAD-0123456789".utf8)
+        let validSha = GitHubReleaseUpdater.sha256Hex(for: firmwarePayload)
+        var currentSums = "\(validSha)  phon-s40-v0.3.0.phonota\n"
+
+        MockURLProtocol.requestCount = 0
+        MockURLProtocol.handler = { req in
+            let url = req.url!
+            let http = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!
+            if url.absoluteString.contains("openhaylou-ios/releases/latest") {
+                let json = """
+                {"tag_name":"v0.2.0","name":"App 0.2.0","body":"Fixes","html_url":"https://github.com/TheBakerCat/openhaylou-ios/releases/tag/v0.2.0","prerelease":false,"draft":false,"assets":[]}
+                """
+                return (http, Data(json.utf8))
+            }
+            if url.absoluteString.contains("phon-fw/releases/latest") {
+                let json = """
+                {"tag_name":"v0.3.0","name":"Phon v0.3.0","body":"Audio fixes","html_url":"https://github.com/TheBakerCat/phon-fw/releases/tag/v0.3.0","prerelease":false,"draft":false,"assets":[{"name":"phon-s40-v0.3.0.phonota","browser_download_url":"https://example.invalid/phon-s40-v0.3.0.phonota","size":37},{"name":"SHA256SUMS.txt","browser_download_url":"https://example.invalid/SHA256SUMS.txt","size":90}]}
+                """
+                return (http, Data(json.utf8))
+            }
+            if url.lastPathComponent == "SHA256SUMS.txt" {
+                return (http, Data(currentSums.utf8))
+            }
+            if url.lastPathComponent == "phon-s40-v0.3.0.phonota" {
+                return (http, firmwarePayload)
+            }
+            return (HTTPURLResponse(url: url, statusCode: 404, httpVersion: nil, headerFields: nil)!, Data())
+        }
+
+        let updater = GitHubReleaseUpdater(session: session, userDefaults: defaults)
+        updater.checkInterval = .off
+        let offResult = try await updater.checkForUpdates(
+            currentAppVersion: "0.1.0",
+            isPhonConnected: true,
+            currentFirmwareBuildInfo: PhonBuildInfo(major: 0, minor: 2, patch: 0, isRelease: true, versionString: "0.2.0"),
+            currentFirmwareVersionString: "v0.2.0",
+            manual: false
+        )
+        #expect(offResult == nil)
+        #expect(MockURLProtocol.requestCount == 0)
+
+        updater.checkInterval = .manualOnly
+        let manualOnlyAutoResult = try await updater.checkForUpdates(
+            currentAppVersion: "0.1.0",
+            isPhonConnected: true,
+            currentFirmwareBuildInfo: PhonBuildInfo(major: 0, minor: 2, patch: 0, isRelease: true, versionString: "0.2.0"),
+            currentFirmwareVersionString: "v0.2.0",
+            manual: false
+        )
+        #expect(manualOnlyAutoResult == nil)
+        #expect(MockURLProtocol.requestCount == 0)
+
+        // Manual check discovers both app + firmware updates
+        let summary = try #require(try await updater.checkForUpdates(
+            currentAppVersion: "0.1.0",
+            isPhonConnected: true,
+            currentFirmwareBuildInfo: PhonBuildInfo(major: 0, minor: 2, patch: 0, isRelease: true, versionString: "0.2.0"),
+            currentFirmwareVersionString: "v0.2.0",
+            manual: true
+        ))
+        #expect(summary.appRelease?.tagName == "v0.2.0")
+        #expect(summary.firmwareRelease?.tagName == "v0.3.0")
+
+        // Valid SHA-256 passes
+        let fwRelease = try #require(summary.firmwareRelease)
+        let verified = try await updater.downloadAndVerifyFirmware(from: fwRelease)
+        #expect(verified.data == firmwarePayload)
+        #expect(verified.sha256Hex == validSha)
+
+        // Corrupted / mismatched SHA-256 hard-aborts
+        currentSums = "\(String(repeating: "0", count: 64))  phon-s40-v0.3.0.phonota\n"
+        var threwMismatch = false
+        do {
+            _ = try await updater.downloadAndVerifyFirmware(from: fwRelease)
+        } catch GitHubUpdaterError.checksumMismatch {
+            threwMismatch = true
+        }
+        #expect(threwMismatch == true)
+
+        // Missing SHA256SUMS.txt asset hard-aborts
+        let releaseWithoutSums = GitHubReleaseInfo(
+            tagName: "v0.3.0",
+            name: "Phon v0.3.0",
+            body: "",
+            htmlURL: URL(string: "https://github.com/TheBakerCat/phon-fw/releases/tag/v0.3.0")!,
+            assets: [try #require(fwRelease.firmwareAsset)]
+        )
+        var threwMissingSums = false
+        do {
+            _ = try await updater.downloadAndVerifyFirmware(from: releaseWithoutSums)
+        } catch GitHubUpdaterError.missingSha256Sums {
+            threwMissingSums = true
+        }
+        #expect(threwMissingSums == true)
+    }
+
     private static func makeTestWav48kStereo(taps: Int) -> Data {
         let channels: UInt16 = 2
         let sampleRate: UInt32 = 48_000

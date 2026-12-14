@@ -24,8 +24,10 @@ public struct CoreSessionSnapshot: Sendable, Equatable {
     public var autoOffTimer: AutoOffTimerOption
     public var isFindingDevice: Bool
     public var gestures: [GestureBinding]
+    public var touchSleepModeEnabled: Bool
     public var firmwareFlavor: FirmwareFlavor
     public var phonCapabilities: PhonCapabilitiesInfo?
+    public var phonBuildInfo: PhonBuildInfo?
     public var phonAudioMode: PhonAudioMode
     public var phonCodec: PhonCodec
     public var phonSampleRateHz: Int
@@ -69,9 +71,11 @@ public struct CoreSessionSnapshot: Sendable, Equatable {
         wearDetectionEnabled: Bool = false,
         autoOffTimer: AutoOffTimerOption = .minutes30,
         isFindingDevice: Bool = false,
-        gestures: [GestureBinding] = GestureBinding.s40Defaults,
+        gestures: [GestureBinding] = [],
+        touchSleepModeEnabled: Bool = false,
         firmwareFlavor: FirmwareFlavor = .stockHaylou,
         phonCapabilities: PhonCapabilitiesInfo? = nil,
+        phonBuildInfo: PhonBuildInfo? = nil,
         phonAudioMode: PhonAudioMode = .classicLdac,
         phonCodec: PhonCodec = .idle,
         phonSampleRateHz: Int = 0,
@@ -105,8 +109,10 @@ public struct CoreSessionSnapshot: Sendable, Equatable {
         self.autoOffTimer = autoOffTimer
         self.isFindingDevice = isFindingDevice
         self.gestures = gestures
+        self.touchSleepModeEnabled = touchSleepModeEnabled
         self.firmwareFlavor = firmwareFlavor
         self.phonCapabilities = phonCapabilities
+        self.phonBuildInfo = phonBuildInfo
         self.phonAudioMode = phonAudioMode
         self.phonCodec = phonCodec
         self.phonSampleRateHz = phonSampleRateHz
@@ -130,9 +136,11 @@ public protocol OpenHaylouCoreClient: AnyObject, Sendable {
     func resolveModel(pid: UInt16) -> (name: String, formFactor: DeviceFormFactor, capabilities: DeviceCapabilities)
     func setStateObserver(_ observer: (@Sendable (CoreSessionSnapshot) -> Void)?)
 
+    #if DEBUG
     func connectSimulatedS40() async throws -> CoreSessionSnapshot
     func connectSimulatedModel(modelId: UInt16) async throws -> CoreSessionSnapshot
     func connectSimulatedPhon() async throws -> CoreSessionSnapshot
+    #endif
     func attachPlatformTransport(_ transport: OpenHaylouPlatformTransport, pid: UInt16, deviceName: String) async throws -> CoreSessionSnapshot
     func attachPhonTransport(_ transport: OpenHaylouPlatformTransport, modelId: UInt16, deviceName: String) async throws -> CoreSessionSnapshot
     func disconnect() async
@@ -166,6 +174,7 @@ public protocol OpenHaylouCoreClient: AnyObject, Sendable {
     func setLdac(_ enabled: Bool) async throws -> CoreSessionSnapshot
 
     func setGesture(side: EarSide, trigger: GestureTrigger, action: GestureAction) async throws -> CoreSessionSnapshot
+    func setTouchSleepMode(_ enabled: Bool) async throws -> CoreSessionSnapshot
     func setBluetoothName(_ name: String) async throws -> CoreSessionSnapshot
     func setFindDeviceRinging(_ ringing: Bool) async throws -> CoreSessionSnapshot
     func setWearDetection(_ enabled: Bool) async throws -> CoreSessionSnapshot
@@ -207,6 +216,9 @@ public protocol OpenHaylouCoreClient: AnyObject, Sendable {
     func fetchPeqStudioBands() async -> [ProPeqBand]?
     func fetchWave2State() async -> (PsychoacousticsSettings?, ConvolverSettings?, PeripheralsSettings?)
     func readCrashDump() async -> CrashDumpSummary?
+    func switchPhonBank(to targetBank: UInt8) async throws
+    func rebootPhonToMaskromDfu() async throws
+    func fetchDeviceLogs() async throws -> [DeviceLogEntry]
     func fetchWave3State() async -> (MultipointSettings?, PairingProtoSettings?, FindMySettings?)
     func setMultipointConfig(enabled: Bool, policy: MultipointPolicy) async throws -> MultipointSettings
     func switchMultipointActive(slot: Int) async throws -> MultipointSettings
@@ -219,8 +231,13 @@ public protocol OpenHaylouCoreClient: AnyObject, Sendable {
 }
 
 public extension OpenHaylouCoreClient {
+    #if DEBUG
     func connectSimulatedPhon() async throws -> CoreSessionSnapshot {
         try await connectSimulatedS40()
+    }
+    #endif
+    func setTouchSleepMode(_ enabled: Bool) async throws -> CoreSessionSnapshot {
+        try await refreshAllState()
     }
     func attachPhonTransport(_ transport: OpenHaylouPlatformTransport, modelId: UInt16, deviceName: String) async throws -> CoreSessionSnapshot {
         try await attachPlatformTransport(transport, pid: 0x22, deviceName: deviceName)
@@ -306,6 +323,9 @@ public extension OpenHaylouCoreClient {
         (nil, nil, nil)
     }
     func readCrashDump() async -> CrashDumpSummary? { nil }
+    func switchPhonBank(to targetBank: UInt8) async throws {}
+    func rebootPhonToMaskromDfu() async throws {}
+    func fetchDeviceLogs() async throws -> [DeviceLogEntry] { [] }
     func fetchWave3State() async -> (MultipointSettings?, PairingProtoSettings?, FindMySettings?) {
         (nil, nil, nil)
     }
@@ -340,9 +360,13 @@ public extension OpenHaylouCoreClient {
 public final class OpenHaylouDeviceStore {
     // MARK: - Connection, Catalog & Discovery State
     public private(set) var connectionState: ConnectionState = .disconnected
+    #if DEBUG
     public private(set) var activeTransportKind: ConnectionTransportKind = .simulatedS40
-    public private(set) var activeDevice: DiscoveredHaylouDevice?
     public private(set) var activeDemoModelId: UInt16 = 18
+    #else
+    public private(set) var activeTransportKind: ConnectionTransportKind = .coreBluetooth
+    #endif
+    public private(set) var activeDevice: DiscoveredHaylouDevice?
     public private(set) var catalogModels: [HaylouCatalogModel] = []
     public private(set) var discoveredBleDevices: [DiscoveredHaylouDevice] = []
     public private(set) var connectedAccessories: [DiscoveredHaylouDevice] = []
@@ -370,11 +394,13 @@ public final class OpenHaylouDeviceStore {
     public private(set) var wearDetectionEnabled: Bool = false
     public private(set) var autoOffTimer: AutoOffTimerOption = .minutes30
     public private(set) var isFindingDevice: Bool = false
-    public private(set) var gestures: [GestureBinding] = GestureBinding.s40Defaults
+    public private(set) var gestures: [GestureBinding] = []
+    public private(set) var touchSleepModeEnabled: Bool = false
 
     // MARK: - Phon State
     public private(set) var firmwareFlavor: FirmwareFlavor = .stockHaylou
     public private(set) var phonCapabilities: PhonCapabilitiesInfo?
+    public private(set) var phonBuildInfo: PhonBuildInfo?
     public private(set) var phonAudioMode: PhonAudioMode = .classicLdac
     public private(set) var phonCodec: PhonCodec = .idle
     public private(set) var phonSampleRateHz: Int = 0
@@ -454,9 +480,15 @@ public final class OpenHaylouDeviceStore {
         case .scanning, .connecting: return .connecting
         case .reconnecting: return .reconnecting
         case .connected:
+            #if DEBUG
             return activeTransportKind == .simulatedS40 ? .demo : .connected
+            #else
+            return .connected
+            #endif
         }
     }
+
+    public static let dismissedCrashFingerprintKey = "openhaylou.dismissedCrashFingerprint"
 
     private var userExplicitDisconnect: Bool = false
     private var autoConnectingDeviceId: String?
@@ -465,6 +497,14 @@ public final class OpenHaylouDeviceStore {
     public private(set) var loadedUfwData: Data?
     public private(set) var ufwReport: UfwVerificationReport?
     public private(set) var otaPhase: OtaCoordinatorPhase = .idle
+    public private(set) var availableUpdates: AvailableUpdatesSummary?
+    public private(set) var isCheckingUpdates: Bool = false
+    public private(set) var isDownloadingFirmwareUpdate: Bool = false
+    public var isUpdateBannerDismissed: Bool = false
+    public var updateCheckInterval: UpdateCheckInterval {
+        get { releaseUpdater.checkInterval }
+        set { releaseUpdater.checkInterval = newValue }
+    }
 
     // MARK: - Tactile Haptic Counter
     public private(set) var hapticTick: Int = 0
@@ -473,6 +513,8 @@ public final class OpenHaylouDeviceStore {
     private let coreClient: OpenHaylouCoreClient
     private let presetStore: CustomPresetStore
     private let proEqDefaults: UserDefaults
+    private let appDefaults: UserDefaults
+    private let releaseUpdater: GitHubReleaseUpdater
     private let autoSaveDelay: Duration
     private let bleTransport: CoreBluetoothTransport
     private let accessoryTransport: ExternalAccessoryTransport
@@ -489,11 +531,15 @@ public final class OpenHaylouDeviceStore {
         coreClient: OpenHaylouCoreClient,
         presetStore: CustomPresetStore = CustomPresetStore(),
         proEqDefaults: UserDefaults = UserDefaults(suiteName: "phon_pro_eq_v1") ?? .standard,
+        appDefaults: UserDefaults = .standard,
+        releaseUpdater: GitHubReleaseUpdater? = nil,
         autoSaveDelay: Duration = .milliseconds(1800)
     ) {
         self.coreClient = coreClient
         self.presetStore = presetStore
         self.proEqDefaults = proEqDefaults
+        self.appDefaults = appDefaults
+        self.releaseUpdater = releaseUpdater ?? GitHubReleaseUpdater(userDefaults: appDefaults)
         self.autoSaveDelay = autoSaveDelay
         self.catalogModels = coreClient.catalogModels()
 
@@ -616,8 +662,15 @@ public final class OpenHaylouDeviceStore {
         catalogModels = coreClient.catalogModels()
         savedCustomProfiles = await presetStore.loadProfiles()
         connectedAccessories = accessoryTransport.connectedAccessories()
+        #if DEBUG
         if autoConnectSimulated && connectionState == .disconnected {
             await connectSimulatedS40()
+        }
+        #endif
+        if releaseUpdater.shouldRunAutomaticCheck() {
+            Task { [weak self] in
+                await self?.checkForUpdates(manual: false)
+            }
         }
     }
 
@@ -635,9 +688,15 @@ public final class OpenHaylouDeviceStore {
         autoConnectIfReady: Bool = true
     ) {
         discoveredBleDevices = devices
+        let canAutoReplace: Bool
+        #if DEBUG
+        canAutoReplace = activeTransportKind == .simulatedS40 || connectionState == .disconnected || connectionState == .failed
+        #else
+        canAutoReplace = connectionState == .disconnected || connectionState == .failed
+        #endif
         guard autoConnectIfReady,
               !userExplicitDisconnect,
-              activeTransportKind == .simulatedS40 || connectionState == .disconnected || connectionState == .failed,
+              canAutoReplace,
               connectionState != .connecting,
               connectionState != .connected else {
             return
@@ -656,6 +715,7 @@ public final class OpenHaylouDeviceStore {
         }
     }
 
+    #if DEBUG
     public func connectSimulatedPhon() async {
         cancelBleAutoReconnect()
         autoConnectingDeviceId = nil
@@ -691,11 +751,13 @@ public final class OpenHaylouDeviceStore {
             lastBannerMessage = PiiRedactor.redact(error.localizedDescription)
         }
     }
+    #endif
 
     public func stopDiscovery() {
         bleTransport.stopScanning()
     }
 
+    #if DEBUG
     public func connectSimulatedS40() async {
         cancelBleAutoReconnect()
         autoConnectingDeviceId = nil
@@ -754,6 +816,7 @@ public final class OpenHaylouDeviceStore {
             lastBannerMessage = PiiRedactor.redact(error.localizedDescription)
         }
     }
+    #endif
 
     public func connect(device: DiscoveredHaylouDevice) async {
         userExplicitDisconnect = false
@@ -770,6 +833,7 @@ public final class OpenHaylouDeviceStore {
         bleTimeoutSeconds: TimeInterval?
     ) async {
         switch device.transportKind {
+        #if DEBUG
         case .simulatedS40:
             if device.firmwareFlavor == .phon {
                 await connectSimulatedPhon()
@@ -779,6 +843,7 @@ public final class OpenHaylouDeviceStore {
             } else {
                 await connectSimulatedS40()
             }
+        #endif
         case .coreBluetooth:
             activeTransportKind = .coreBluetooth
             connectionState = .connecting
@@ -1128,6 +1193,20 @@ public final class OpenHaylouDeviceStore {
             let snapshot = try await coreClient.setGesture(side: side, trigger: trigger, action: action)
             applySnapshot(snapshot)
         } catch {
+            lastBannerMessage = PiiRedactor.redact(error.localizedDescription)
+        }
+    }
+
+    public func setTouchSleepMode(_ enabled: Bool) async {
+        guard !otaPhase.isRunning else { return }
+        let prev = touchSleepModeEnabled
+        touchSleepModeEnabled = enabled
+        hapticTick &+= 1
+        do {
+            let snapshot = try await coreClient.setTouchSleepMode(enabled)
+            applySnapshot(snapshot)
+        } catch {
+            touchSleepModeEnabled = prev
             lastBannerMessage = PiiRedactor.redact(error.localizedDescription)
         }
     }
@@ -1757,6 +1836,7 @@ public final class OpenHaylouDeviceStore {
         autoOffTimer = snapshot.autoOffTimer
         isFindingDevice = snapshot.isFindingDevice
         gestures = snapshot.gestures
+        touchSleepModeEnabled = snapshot.touchSleepModeEnabled
         let previousFlavor = firmwareFlavor
         firmwareFlavor = snapshot.firmwareFlavor
         if previousFlavor != snapshot.firmwareFlavor,
@@ -1766,6 +1846,7 @@ public final class OpenHaylouDeviceStore {
             ufwReport = evaluateFirmwareContainer(stagedData, fileName: prevReport.fileName, for: snapshot.firmwareFlavor)
         }
         phonCapabilities = snapshot.phonCapabilities
+        phonBuildInfo = snapshot.phonBuildInfo
         phonAudioMode = snapshot.phonAudioMode
         phonCodec = snapshot.phonCodec
         phonSampleRateHz = snapshot.phonSampleRateHz
@@ -2159,10 +2240,17 @@ public final class OpenHaylouDeviceStore {
 
     public func dismissCrashDump() {
         crashDump.dismissed = true
+        if !crashDump.fingerprint.isEmpty {
+            appDefaults.set(crashDump.fingerprint, forKey: Self.dismissedCrashFingerprintKey)
+        }
     }
 
     public func checkSilentCrashDump() async {
-        if let summary = await coreClient.readCrashDump(), summary.present {
+        if var summary = await coreClient.readCrashDump(), summary.present {
+            let dismissedFp = appDefaults.string(forKey: Self.dismissedCrashFingerprintKey)
+            if !summary.fingerprint.isEmpty && dismissedFp == summary.fingerprint {
+                summary.dismissed = true
+            }
             crashDump = summary
         }
         if let peqHdr = await coreClient.fetchPeqStudioHeader() {
@@ -2372,6 +2460,114 @@ public final class OpenHaylouDeviceStore {
             } catch {
                 self.lastBannerMessage = "Could not update beacon key"
             }
+        }
+    }
+
+    // MARK: - Phon Recovery, Maintenance & GitHub Releases Auto-OTA
+
+    public func switchPhonBank(to targetBank: UInt8) async {
+        guard !otaPhase.isRunning, firmwareFlavor == .phon else { return }
+        hapticTick &+= 1
+        do {
+            try await coreClient.switchPhonBank(to: targetBank)
+            lastBannerMessage = "Switching to Bank \(targetBank). Headphones will restart."
+            if let synced = try? await coreClient.refreshAllState() {
+                applySnapshot(synced)
+            }
+        } catch {
+            lastBannerMessage = PiiRedactor.redact(error.localizedDescription)
+        }
+    }
+
+    public func rebootPhonToMaskromDfu() async {
+        guard !otaPhase.isRunning, firmwareFlavor == .phon else { return }
+        hapticTick &+= 1
+        do {
+            try await coreClient.rebootPhonToMaskromDfu()
+            lastBannerMessage = "Headphones are restarting into USB DFU recovery mode."
+        } catch {
+            lastBannerMessage = PiiRedactor.redact(error.localizedDescription)
+        }
+    }
+
+    public func fetchDeviceLogs() async throws -> [DeviceLogEntry] {
+        guard firmwareFlavor == .phon else { return [] }
+        return try await coreClient.fetchDeviceLogs()
+    }
+
+    public var shouldShowUpdateBanner: Bool {
+        guard let summary = availableUpdates, summary.hasAnyUpdate, !isUpdateBannerDismissed else {
+            return false
+        }
+        return !releaseUpdater.isUpdateSkipped(summary)
+    }
+
+    public func checkForUpdates(manual: Bool = false) async {
+        if isCheckingUpdates { return }
+        if !manual && !releaseUpdater.shouldRunAutomaticCheck() {
+            return
+        }
+        isCheckingUpdates = true
+        defer { isCheckingUpdates = false }
+        let currentAppVersion = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "0.1.0"
+        let isPhon = firmwareFlavor == .phon && connectionState == .connected
+        do {
+            let summary = try await releaseUpdater.checkForUpdates(
+                currentAppVersion: currentAppVersion,
+                isPhonConnected: isPhon,
+                currentFirmwareBuildInfo: isPhon ? phonBuildInfo : nil,
+                currentFirmwareVersionString: isPhon ? identity.firmwareVersion : nil,
+                manual: manual
+            )
+            if let summary {
+                availableUpdates = summary
+                if summary.hasAnyUpdate && !releaseUpdater.isUpdateSkipped(summary) {
+                    isUpdateBannerDismissed = false
+                }
+            }
+        } catch {
+            if manual {
+                lastBannerMessage = PiiRedactor.redact(error.localizedDescription)
+            }
+        }
+    }
+
+    public func skipAvailableUpdates() {
+        if let summary = availableUpdates {
+            releaseUpdater.markSkipped(
+                appTag: summary.appRelease?.tagName,
+                firmwareTag: summary.firmwareRelease?.tagName
+            )
+        }
+        isUpdateBannerDismissed = true
+    }
+
+    public func dismissUpdateBannerForSession() {
+        isUpdateBannerDismissed = true
+    }
+
+    @discardableResult
+    public func downloadAndInstallLatestFirmwareUpdate() async -> Bool {
+        guard let fwRelease = availableUpdates?.firmwareRelease else { return false }
+        guard !otaPhase.isRunning, !isDownloadingFirmwareUpdate else { return false }
+        guard battery.meetsOtaSafetyThreshold else {
+            lastBannerMessage = "Charge your headphones to at least 50% before updating."
+            return false
+        }
+        isDownloadingFirmwareUpdate = true
+        defer { isDownloadingFirmwareUpdate = false }
+        do {
+            let verified = try await releaseUpdater.downloadAndVerifyFirmware(from: fwRelease)
+            inspectUfwData(verified.data, fileName: verified.fileName)
+            guard ufwReport?.isValid == true else {
+                lastBannerMessage = ufwReport?.summaryMessage ?? "Downloaded firmware failed package validation."
+                return false
+            }
+            await startOtaUpdate()
+            return otaPhase == .completed
+        } catch {
+            lastBannerMessage = PiiRedactor.redact(error.localizedDescription)
+            return false
         }
     }
 

@@ -52,12 +52,14 @@ public struct DeviceHeroCard: View {
         guard store.connectionState == .connected else {
             return store.connectionState.statusLabel
         }
+        #if DEBUG
         if store.activeTransportKind == .simulatedS40 {
             if store.capabilities.supportsAnc {
                 return "\(store.listeningMode.title) · Demo"
             }
             return "Connected · Demo"
         }
+        #endif
         if store.capabilities.supportsAnc {
             return store.listeningMode.title
         }
@@ -76,7 +78,11 @@ public struct DeviceHeroCard: View {
                         .liquidGlassCapsule(interactive: true)
                 }
                 .buttonStyle(.plain)
+                #if DEBUG
                 .accessibilityLabel("Switch headphones or try another model")
+                #else
+                .accessibilityLabel("Switch headphones")
+                #endif
             }
 
             // Sculptural Liquid Glass device emblem
