@@ -53,7 +53,12 @@ public struct DeviceLogsSheetView: View {
             let lhsSlot = lhs.slotIndex ?? Int.max
             let rhsSlot = rhs.slotIndex ?? Int.max
             if lhsSlot != rhsSlot {
-                return lhsSlot < rhsSlot
+                switch sortOrder {
+                case .newestFirst:
+                    return lhsSlot > rhsSlot
+                case .oldestFirst:
+                    return lhsSlot < rhsSlot
+                }
             }
             return lhs.id < rhs.id
         }

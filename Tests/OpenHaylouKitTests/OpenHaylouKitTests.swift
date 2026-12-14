@@ -2287,7 +2287,7 @@ struct OpenHaylouKitTests {
 
         let secondRefresh = try await store.loadDeviceLogs(now: t2)
         let crashes = secondRefresh.filter { $0.category == .crash }
-        #expect(crashes.map(\.id) == [crashSlot2.id, crashSlot5.id, crashSlot0.id])
+        #expect(crashes.map(\.id) == [crashSlot5.id, crashSlot2.id, crashSlot0.id])
         #expect(crashes[0].firstSeenAt == t2)
         #expect(crashes[1].firstSeenAt == t2)
         #expect(crashes[2].firstSeenAt == t1)

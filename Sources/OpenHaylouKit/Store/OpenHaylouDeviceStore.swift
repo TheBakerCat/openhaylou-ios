@@ -2571,7 +2571,7 @@ public final class OpenHaylouDeviceStore {
             let lhsSlot = lhs.slotIndex ?? Int.max
             let rhsSlot = rhs.slotIndex ?? Int.max
             if lhsSlot != rhsSlot {
-                return lhsSlot < rhsSlot
+                return lhsSlot > rhsSlot
             }
             return lhs.id < rhs.id
         }
