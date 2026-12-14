@@ -1,0 +1,104 @@
+name: Release iOS
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Release version (e.g. 0.1.0)"
+        required: false
+        default: "0.1.0-dev"
+
+permissions:
+  contents: write
+
+jobs:
+  release-ios:
+    runs-on: macos-15
+    steps:
+      - name: Checkout repository with recursive submodules
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Resolve release version
+        id: meta
+        run: |
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            TAG="${GITHUB_REF_NAME}"
+            VER="${TAG#v}"
+          else
+            VER="${{ inputs.version || '0.1.0-dev' }}"
+            TAG="v${VER}"
+          fi
+          BUILD_NUM="$(python3 - "$VER" <<'PY'
+          import sys
+          core = sys.argv[1].strip().lstrip("vV").split("-", 1)[0].split("+", 1)[0]
+          parts = [int(p) for p in core.split(".") if p.isdigit()]
+          major = parts[0] if len(parts) > 0 else 0
+          minor = parts[1] if len(parts) > 1 else 1
+          patch = parts[2] if len(parts) > 2 else 0
+          print(max(1, major * 10000 + minor * 100 + patch))
+          PY
+          )"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "version=${VER}" >> "$GITHUB_OUTPUT"
+          echo "build_num=${BUILD_NUM}" >> "$GITHUB_OUTPUT"
+
+      - name: Run SwiftPM unit and integration tests
+        run: swift test --no-parallel
+
+      - name: Build unsigned OpenHaylouApp for iOS devices (ARM64)
+        run: |
+          set -euo pipefail
+          BUILD_DIR="${RUNNER_TEMP}/ios-release-build"
+          rm -rf "$BUILD_DIR"
+          xcodebuild \
+            -project OpenHaylou.xcodeproj \
+            -scheme OpenHaylouApp \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            MARKETING_VERSION="${{ steps.meta.outputs.version }}" \
+            CURRENT_PROJECT_VERSION="${{ steps.meta.outputs.build_num }}" \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            CONFIGURATION_BUILD_DIR="$BUILD_DIR" \
+            build
+
+      - name: Package unsigned IPA and verify bundle
+        run: |
+          set -euo pipefail
+          VER="${{ steps.meta.outputs.version }}"
+          APP_PATH="${RUNNER_TEMP}/ios-release-build/OpenHaylouApp.app"
+          test -d "$APP_PATH"
+          file "${APP_PATH}/OpenHaylouApp"
+          /usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "${APP_PATH}/Info.plist"
+          STAGE="${RUNNER_TEMP}/ipa-stage"
+          rm -rf "$STAGE" dist
+          mkdir -p "${STAGE}/Payload" dist
+          cp -R "$APP_PATH" "${STAGE}/Payload/OpenHaylouApp.app"
+          (cd "$STAGE" && zip -qr -y "${GITHUB_WORKSPACE}/dist/OpenHaylou-${VER}-ios-unsigned.ipa" Payload)
+          (cd dist && shasum -a 256 * > SHA256SUMS.txt)
+          cat dist/SHA256SUMS.txt
+
+      - name: Upload iOS IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: openhaylou-ios-${{ steps.meta.outputs.version }}
+          path: dist/*
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*
+          generate_release_notes: true
+          body: |
+            ## OpenHaylou iOS `${{ steps.meta.outputs.tag }}`
+
+            ### Artifacts
+            - `OpenHaylou-${{ steps.meta.outputs.version }}-ios-unsigned.ipa` — Unsigned ARM64 iOS application bundle for sideloading via **AltStore**, **SideStore**, **Sideloadly**, or **TrollStore**.
+            - `SHA256SUMS.txt` — SHA-256 checksums for all artifacts.
