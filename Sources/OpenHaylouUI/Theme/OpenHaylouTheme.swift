@@ -107,7 +107,7 @@ public struct LiquidGlassGroup<Content: View>: View {
     }
 
     public var body: some View {
-        #if !os(visionOS)
+        #if compiler(>=6.2) && !os(visionOS)
         if #available(iOS 26.0, macOS 26.0, *) {
             GlassEffectContainer(spacing: spacing) {
                 content
@@ -129,7 +129,7 @@ public extension View {
         cornerRadius: CGFloat = OpenHaylouTheme.Radius.stage,
         interactive: Bool = false
     ) -> some View {
-        #if !os(visionOS)
+        #if compiler(>=6.2) && !os(visionOS)
         if #available(iOS 26.0, macOS 26.0, *) {
             self.glassEffect(
                 interactive ? .regular.interactive() : .regular,
@@ -149,7 +149,7 @@ public extension View {
         isSelected: Bool = false,
         interactive: Bool = true
     ) -> some View {
-        #if !os(visionOS)
+        #if compiler(>=6.2) && !os(visionOS)
         if #available(iOS 26.0, macOS 26.0, *) {
             self.glassEffect(
                 isSelected
