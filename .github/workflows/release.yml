@@ -52,27 +52,27 @@ jobs:
       - name: Build unsigned OpenHaylouApp for iOS devices (ARM64)
         run: |
           set -euo pipefail
-          BUILD_DIR="${RUNNER_TEMP}/ios-release-build"
-          rm -rf "$BUILD_DIR"
+          DERIVED_DIR="${RUNNER_TEMP}/ios-derived"
+          rm -rf "$DERIVED_DIR"
           xcodebuild \
             -project OpenHaylou.xcodeproj \
             -scheme OpenHaylouApp \
             -configuration Release \
             -sdk iphoneos \
             -destination 'generic/platform=iOS' \
+            -derivedDataPath "$DERIVED_DIR" \
             MARKETING_VERSION="${{ steps.meta.outputs.version }}" \
             CURRENT_PROJECT_VERSION="${{ steps.meta.outputs.build_num }}" \
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGN_IDENTITY="" \
-            CONFIGURATION_BUILD_DIR="$BUILD_DIR" \
             build
 
       - name: Package unsigned IPA and verify bundle
         run: |
           set -euo pipefail
           VER="${{ steps.meta.outputs.version }}"
-          APP_PATH="${RUNNER_TEMP}/ios-release-build/OpenHaylouApp.app"
+          APP_PATH="${RUNNER_TEMP}/ios-derived/Build/Products/Release-iphoneos/OpenHaylouApp.app"
           test -d "$APP_PATH"
           file "${APP_PATH}/OpenHaylouApp"
           /usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "${APP_PATH}/Info.plist"

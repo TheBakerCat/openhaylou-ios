@@ -11,6 +11,22 @@ import CPhon
 @Suite("OpenHaylouKit & CPhon Universal Haylou + Liquid Glass Integration Tests")
 struct OpenHaylouKitTests {
 
+    @MainActor
+    private static func waitUntil(
+        timeoutMs: Int = 2500,
+        pollMs: Int = 15,
+        _ condition: @MainActor () async -> Bool
+    ) async throws {
+        let deadline = ContinuousClock.now + .milliseconds(timeoutMs)
+        while ContinuousClock.now < deadline {
+            if await condition() {
+                return
+            }
+            try await Task.sleep(for: .milliseconds(pollMs))
+        }
+        _ = await condition()
+    }
+
     @Test("Zero-PII MAC redaction masks full and partial hardware addresses")
     func piiRedaction() {
         let syntheticMac = ["00", "00", "00", "00", "00", "00"].joined(separator: ":")
@@ -799,7 +815,7 @@ struct OpenHaylouKitTests {
             redactedAddress: PiiRedactor.redactedMac
         )
         store.handleDiscoveredBleDevices([stockDevice, phonDevice], autoConnectIfReady: true)
-        try await Task.sleep(for: .milliseconds(150))
+        try await Self.waitUntil { store.connectionState == .connected && store.firmwareFlavor == FirmwareFlavor.phon }
         #expect(store.connectionState == .connected)
         #expect(store.firmwareFlavor == FirmwareFlavor.phon)
         #expect(store.activeDevice?.id == "sim-phon-s40")
@@ -905,7 +921,7 @@ struct OpenHaylouKitTests {
 
         // 1. Latest-Wins conflation: 50 rapid band drags collapse into very few BLE transmissions
         store.addProPeqBand(frequencyHz: 240.0, gainDb: -1.0, type: .peaking, layer: .user)
-        try await Task.sleep(for: .milliseconds(80))
+        try await Self.waitUntil { store.proPeqTxCount >= 1 }
         let beforeTx = store.proPeqTxCount
         let bandId = try #require(store.peqStudio.bands.first?.id)
         for step in 0..<50 {
@@ -913,7 +929,8 @@ struct OpenHaylouKitTests {
             let gain = -2.0 + Double(step) * 0.1
             store.stageProPeqBand(id: bandId, frequencyHz: freq, gainDb: gain, q: 1.5)
         }
-        try await Task.sleep(for: .milliseconds(140))
+        try await Self.waitUntil { store.proPeqTxCount > beforeTx }
+        try await Task.sleep(for: .milliseconds(80))
         let deltaTx = store.proPeqTxCount - beforeTx
         #expect(deltaTx >= 1)
         #expect(deltaTx <= 6)
@@ -922,7 +939,7 @@ struct OpenHaylouKitTests {
         #expect(store.peqStudio.ramDirty)
 
         store.saveProPeqToFlash()
-        try await Task.sleep(for: .milliseconds(80))
+        try await Self.waitUntil { !store.peqStudio.ramDirty }
         #expect(!store.peqStudio.ramDirty)
 
         // 2. Live Psychoacoustics (0x15) — verify device round-trip even with default psychoBassBlendPct = 35%
@@ -935,7 +952,10 @@ struct OpenHaylouKitTests {
         psy.psychoBassEnabled = true
         psy.psychoBassBlendPct = 35
         store.updatePsychoacoustics(psy)
-        try await Task.sleep(for: .milliseconds(120))
+        try await Self.waitUntil {
+            let (p, _, _) = await coreClient.fetchWave2State()
+            return p?.fletcherMunsonEnabled == true && p?.bs2bPreset == Bs2bCrossfeedPreset.cmoy && p?.warmTubeEnabled == true
+        }
         #expect(store.psychoacoustics.fletcherMunsonEnabled)
         #expect(store.psychoacoustics.bs2bPreset == Bs2bCrossfeedPreset.cmoy)
         let (fetchedPsy, _, _) = await coreClient.fetchWave2State()
@@ -946,7 +966,7 @@ struct OpenHaylouKitTests {
         // 3. 48 kHz Stereo Convolver (0x16) WAV synthesis, upload, params, and clear
         let wavData = Self.makeTestWav48kStereo(taps: 128)
         store.uploadConvolverWav(wavData, fileName: "Studio48k.wav")
-        try await Task.sleep(for: .milliseconds(150))
+        try await Self.waitUntil { store.convolver.loadedTaps == 128 && store.convolver.loadedIrName == "Studio48k.wav" }
         #expect(store.convolver.loadedTaps == 128)
         #expect(store.convolver.loadedIrName == "Studio48k.wav")
 
@@ -956,7 +976,7 @@ struct OpenHaylouKitTests {
         #expect(store.convolver.gainDbX10 == -10)
 
         store.clearConvolverIr()
-        try await Task.sleep(for: .milliseconds(80))
+        try await Self.waitUntil { store.convolver.loadedTaps == 0 && !store.convolver.enabled }
         #expect(store.convolver.loadedTaps == 0)
         #expect(!store.convolver.enabled)
 
@@ -970,7 +990,10 @@ struct OpenHaylouKitTests {
         per.imuHeadShakeStcGate = true
         per.autoOffMinutes = 45
         store.updatePeripherals(per)
-        try await Task.sleep(for: .milliseconds(120))
+        try await Self.waitUntil {
+            let (_, _, p) = await coreClient.fetchWave2State()
+            return p?.palmDuckPct == 75 && p?.autoOffMinutes == 45 && p?.ledMode == LedIndicatorMode.offSilent
+        }
         #expect(store.peripherals.palmDuckPct == 75)
         #expect(store.peripherals.autoOffMinutes == 45)
         #expect(store.peripherals.ledMode == LedIndicatorMode.offSilent)
@@ -1024,7 +1047,7 @@ struct OpenHaylouKitTests {
 
         // 5. Built-in Convolver presets (0x16 [0x05, preset_id])
         store.loadConvolverBuiltinPreset(.warmRoom)
-        try await Task.sleep(for: .milliseconds(120))
+        try await Self.waitUntil { store.convolver.enabled && store.convolver.loadedIrName == "Warm Room" }
         #expect(store.convolver.enabled)
         #expect(store.convolver.loadedIrName == "Warm Room")
 
@@ -1066,9 +1089,15 @@ struct OpenHaylouKitTests {
 
         // 1. D1 Multipoint (0x25)
         store.setPhonMultipointConfig(enabled: true, policy: .lastActiveWins)
-        try await Task.sleep(for: .milliseconds(80))
+        try await Self.waitUntil {
+            let (mp, _, _) = await coreClient.fetchWave3State()
+            return mp?.enabled == true && mp?.policy == .lastActiveWins
+        }
         store.switchPhonMultipointActive(slot: 1)
-        try await Task.sleep(for: .milliseconds(100))
+        try await Self.waitUntil {
+            let (mp, _, _) = await coreClient.fetchWave3State()
+            return mp?.activeSlot == 1
+        }
         let (fetchedMp, _, _) = await coreClient.fetchWave3State()
         #expect(fetchedMp?.enabled == true)
         #expect(fetchedMp?.policy == .lastActiveWins)
@@ -1083,7 +1112,10 @@ struct OpenHaylouKitTests {
         pp.fastPairModelIdHex = "112233"
         store.updatePairingProtoSettings(pp)
         store.setFastPairAntiSpoofingKey(EcosystemKeyCodec.generateRandomKey(byteCount: 32))
-        try await Task.sleep(for: .milliseconds(120))
+        try await Self.waitUntil {
+            let (_, p, _) = await coreClient.fetchWave3State()
+            return p?.swiftPairEnabled == true && p?.fastPairKeyLoaded == true
+        }
         let (_, fetchedPp, _) = await coreClient.fetchWave3State()
         #expect(fetchedPp?.swiftPairEnabled == true)
         #expect(fetchedPp?.swiftPairIntervalMs == 500)
@@ -1092,7 +1124,10 @@ struct OpenHaylouKitTests {
         #expect(fetchedPp?.fastPairKeyLoaded == true)
 
         store.setFastPairAntiSpoofingKey(nil)
-        try await Task.sleep(for: .milliseconds(100))
+        try await Self.waitUntil {
+            let (_, p, _) = await coreClient.fetchWave3State()
+            return p?.fastPairKeyLoaded == false
+        }
         let (_, clearedPp, _) = await coreClient.fetchWave3State()
         #expect(clearedPp?.fastPairKeyLoaded == false)
 
@@ -1106,7 +1141,10 @@ struct OpenHaylouKitTests {
         store.setFindMyBeaconKey(network: .appleHaystack, key: EcosystemKeyCodec.generateRandomKey(byteCount: 28))
         store.setFindMyBeaconKey(network: .googleFmdn, key: EcosystemKeyCodec.generateRandomKey(byteCount: 32))
         store.setFindMySiren(active: true, volumePct: 85, timeoutSec: 60)
-        try await Task.sleep(for: .milliseconds(140))
+        try await Self.waitUntil {
+            let (_, _, f) = await coreClient.fetchWave3State()
+            return f?.sirenActive == true && f?.appleKeyLoaded == true && f?.googleKeyLoaded == true
+        }
         let (_, _, fetchedFm) = await coreClient.fetchWave3State()
         #expect(fetchedFm?.sirenActive == true)
         #expect(fetchedFm?.sirenVolumePct == 85)
@@ -1119,7 +1157,10 @@ struct OpenHaylouKitTests {
 
         store.setFindMySiren(active: false)
         store.setFindMyBeaconKey(network: .appleHaystack, key: nil)
-        try await Task.sleep(for: .milliseconds(100))
+        try await Self.waitUntil {
+            let (_, _, f) = await coreClient.fetchWave3State()
+            return f?.sirenActive == false && f?.appleKeyLoaded == false
+        }
         let (_, _, stoppedFm) = await coreClient.fetchWave3State()
         #expect(stoppedFm?.sirenActive == false)
         #expect(stoppedFm?.appleKeyLoaded == false)
@@ -1233,7 +1274,7 @@ struct OpenHaylouKitTests {
         // 2. Edit triggers debounced auto-save to flash and persists to UserDefaults
         store1.addProPeqBand(frequencyHz: 1500, gainDb: 2.5, type: .peaking, layer: .user)
         #expect(store1.peqStudio.ramDirty)
-        try await Task.sleep(for: .milliseconds(320))
+        try await Self.waitUntil { !store1.peqStudio.ramDirty && mockClient.persistFlashCalls >= 1 }
         #expect(!store1.peqStudio.ramDirty)
         #expect(store1.peqStudio.savedFlashBands.count == 4)
         #expect(mockClient.persistFlashCalls >= 1)
@@ -1343,13 +1384,13 @@ struct OpenHaylouKitTests {
 
         store.addProPeqBand(frequencyHz: 750.0, gainDb: 3.5, type: .peaking, layer: .user)
         store.saveProPeqToFlash(silent: true)
-        try await Task.sleep(for: .milliseconds(120))
+        try await Self.waitUntil { !store.peqStudio.ramDirty }
         #expect(!store.peqStudio.ramDirty)
 
         store.addProPeqBand(frequencyHz: 3200.0, gainDb: -2.0, type: .peaking, layer: .user)
         #expect(store.peqStudio.bands.count == 2)
         store.revertProPeqToSaved()
-        try await Task.sleep(for: .milliseconds(150))
+        try await Self.waitUntil { !store.peqStudio.ramDirty && store.peqStudio.bands.count == 1 }
         #expect(!store.peqStudio.ramDirty)
         #expect(store.peqStudio.bands.count == 1)
 
