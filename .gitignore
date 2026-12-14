@@ -1,0 +1,13 @@
+# SwiftPM & Xcode build artifacts
+.build/
+.swiftpm/
+DerivedData/
+xcuserdata/
+*.xcworkspace/xcshareddata/swiftpm/Package.resolved
+
+# macOS / Editor artifacts
+.DS_Store
+*.swp
+*.swo
+.vscode/
+.idea/
