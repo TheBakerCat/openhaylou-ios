@@ -1,0 +1,157 @@
+.buildkit-rootless-template:
+  stage: package
+  image:
+    name: docker.io/moby/buildkit:rootless
+    entrypoint: [""]
+  variables:
+    BUILDKITD_FLAGS: --oci-worker-no-process-sandbox
+    BUILDKIT_PROGRESS: plain
+    XDG_RUNTIME_DIR: /tmp/buildkit
+    KUBERNETES_POD_ANNOTATIONS_1: "container.apparmor.security.beta.kubernetes.io/build=unconfined"
+  before_script:
+    - mkdir -p ~/.docker "$XDG_RUNTIME_DIR"
+    - |
+      cat > ~/.docker/config.json <<EOF
+      {
+        "auths": {
+          "${CI_REGISTRY}": {
+            "username": "${CI_REGISTRY_USER}",
+            "password": "${CI_REGISTRY_PASSWORD}"
+          }
+        }
+      }
+      EOF
+    - buildctl-daemonless.sh --help >/dev/null
+
+variables:
+  GIT_SUBMODULE_STRATEGY: recursive
+
+stages:
+  - test
+  - package
+
+workflow:
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+    - if: "$CI_COMMIT_TAG"
+    - if: "$CI_COMMIT_BRANCH"
+
+test:
+  stage: test
+  image: docker.io/python:3.12-slim
+  script:
+    - |
+      python3 - <<'PY'
+      import pathlib, plistlib, re
+
+      root = pathlib.Path(".")
+      assert "Copyright (c) 2026 Oleg Mishlanov" in (root / "LICENSE").read_text(encoding="utf-8")
+
+      swift_files = sorted(
+          list((root / "Sources").rglob("*.swift"))
+          + list((root / "Tests").rglob("*.swift"))
+          + list((root / "OpenHaylouApp").rglob("*.swift"))
+      )
+      assert len(swift_files) >= 25
+      for sf in swift_files:
+          text = sf.read_text(encoding="utf-8")
+          assert "SPDX-License-Identifier: BSD-3-Clause" in text, f"Missing SPDX header in {sf}"
+
+      pkg = (root / "Package.swift").read_text(encoding="utf-8")
+      for token in ['name: "OpenHaylou"', '.package(path: "deps/libphon")', '.product(name: "CPhon", package: "libphon")']:
+          assert token in pkg, f"Missing {token} in Package.swift"
+
+      assert (root / "deps" / "libphon" / "Package.swift").is_file(), "deps/libphon submodule not initialized"
+      plist_data = plistlib.loads((root / "OpenHaylouApp" / "Info.plist").read_bytes())
+      assert plist_data.get("CFBundleDisplayName") == "OpenHaylou"
+      ea_protos = plist_data.get("UISupportedExternalAccessoryProtocols", [])
+      assert "com.haylou.sound.control" in ea_protos and "com.liesheng.haylou.spp" in ea_protos
+
+      tokens = [
+          bytes.fromhex("6875796c6f").decode(),
+          bytes.fromhex("6f70656e6677").decode(),
+          bytes.fromhex("3438353535393463").decode(),
+          bytes.fromhex("2f55736572732f").decode(),
+      ]
+      forbidden = re.compile("|".join(re.escape(t) for t in tokens), re.IGNORECASE)
+      for p in root.rglob("*"):
+          if not p.is_file():
+              continue
+          rel = p.relative_to(root)
+          if rel.parts[0] in {".git", "deps", ".build", ".swiftpm"}:
+              continue
+          try:
+              content = p.read_text(encoding="utf-8")
+          except UnicodeDecodeError:
+              continue
+          m = forbidden.search(content)
+          assert not m, f"Forbidden match {m.group(0)!r} in {rel}"
+
+      print(f"OK: {len(swift_files)} Swift files, Package.swift, Info.plist, BSD headers, zero forbidden matches.")
+      PY
+
+verify-image:
+  extends: .buildkit-rootless-template
+  script:
+    - CACHE_IMAGE="$CI_REGISTRY_IMAGE:buildcache"
+    - |
+      echo "Verifying OCI image build without push"
+      buildctl-daemonless.sh build \
+        --frontend dockerfile.v0 \
+        --local context=. \
+        --local dockerfile=. \
+        --opt platform=linux/amd64 \
+        --import-cache type=registry,ref=$CACHE_IMAGE \
+        --export-cache type=registry,ref=$CACHE_IMAGE,mode=max \
+        --output type=oci,dest=/tmp/image.tar
+  rules:
+    - if: "$CI_COMMIT_TAG"
+      when: never
+    - if: "$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH"
+      when: never
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+    - if: "$CI_COMMIT_BRANCH"
+
+publish-main-image:
+  extends: .buildkit-rootless-template
+  script:
+    - IMAGE_NAME="$CI_REGISTRY_IMAGE"
+    - CACHE_IMAGE="$CI_REGISTRY_IMAGE:buildcache"
+    - |
+      OUTPUT_ARGS="type=image,name=$IMAGE_NAME:$CI_COMMIT_SHORT_SHA,name=$IMAGE_NAME:$CI_COMMIT_REF_SLUG,push=true"
+
+      if [ "$CI_COMMIT_BRANCH" = "$CI_DEFAULT_BRANCH" ]; then
+        OUTPUT_ARGS="$OUTPUT_ARGS,name=$IMAGE_NAME:latest"
+      fi
+
+      echo "Building and publishing default branch image: $OUTPUT_ARGS"
+      buildctl-daemonless.sh build \
+        --frontend dockerfile.v0 \
+        --local context=. \
+        --local dockerfile=. \
+        --opt platform=linux/amd64 \
+        --import-cache type=registry,ref=$CACHE_IMAGE \
+        --export-cache type=registry,ref=$CACHE_IMAGE,mode=max \
+        --output "$OUTPUT_ARGS"
+  rules:
+    - if: "$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH"
+
+publish-release-image:
+  extends: .buildkit-rootless-template
+  script:
+    - IMAGE_NAME="$CI_REGISTRY_IMAGE"
+    - CACHE_IMAGE="$CI_REGISTRY_IMAGE:buildcache"
+    - |
+      OUTPUT_ARGS="type=image,name=$IMAGE_NAME:$CI_COMMIT_SHORT_SHA,name=$IMAGE_NAME:$CI_COMMIT_TAG,push=true"
+
+      echo "Building and publishing release image: $OUTPUT_ARGS"
+      buildctl-daemonless.sh build \
+        --frontend dockerfile.v0 \
+        --local context=. \
+        --local dockerfile=. \
+        --opt platform=linux/amd64 \
+        --import-cache type=registry,ref=$CACHE_IMAGE \
+        --export-cache type=registry,ref=$CACHE_IMAGE,mode=max \
+        --output "$OUTPUT_ARGS"
+  rules:
+    - if: "$CI_COMMIT_TAG"

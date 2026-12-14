@@ -1,0 +1,65 @@
+name: OpenHaylou iOS CI
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+
+jobs:
+  build-and-test:
+    runs-on: macos-15
+
+    steps:
+      - name: Checkout repository with recursive submodules
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Select Xcode
+        run: |
+          sudo xcode-select -s /Applications/Xcode_16.2.app/Contents/Developer 2>/dev/null || true
+          xcodebuild -version
+          swift --version
+
+      - name: Run SwiftPM unit and integration tests
+        run: swift test --no-parallel
+
+      - name: Build OpenHaylouApp for iOS Simulator
+        run: >
+          xcodebuild
+          -project OpenHaylou.xcodeproj
+          -scheme OpenHaylouApp
+          -destination 'generic/platform=iOS Simulator'
+          CODE_SIGNING_ALLOWED=NO
+          build
+
+      - name: Audit license headers and package invariants
+        run: |
+          test -f LICENSE
+          grep -q 'Copyright (c) 2026 Oleg Mishlanov' LICENSE
+          while IFS= read -r -d '' f; do
+            grep -q 'SPDX-License-Identifier: BSD-3-Clause' "$f" || { echo "Missing SPDX header: $f"; exit 1; }
+          done < <(find Sources Tests OpenHaylouApp -name '*.swift' -print0)
+          python3 - <<'PY'
+          import pathlib, re
+          root = pathlib.Path(".")
+          tokens = [
+              bytes.fromhex("6875796c6f").decode(),
+              bytes.fromhex("6f70656e6677").decode(),
+              bytes.fromhex("3438353535393463").decode(),
+              bytes.fromhex("2f55736572732f").decode(),
+          ]
+          pattern = re.compile("|".join(re.escape(t) for t in tokens), re.IGNORECASE)
+          for p in root.rglob("*"):
+              if not p.is_file():
+                  continue
+              rel = p.relative_to(root)
+              if rel.parts[0] in {".git", "deps", ".build", ".swiftpm"}:
+                  continue
+              try:
+                  txt = p.read_text(encoding="utf-8")
+              except UnicodeDecodeError:
+                  continue
+              assert not pattern.search(txt), f"Unexpected legacy token in {rel}"
+          PY
