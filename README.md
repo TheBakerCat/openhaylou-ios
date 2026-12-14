@@ -1,30 +1,45 @@
-# OpenHaylou iOS & macOS Companion
+# OpenHaylou for iOS & macOS
 
-Native Swift 6 / SwiftUI companion application for **OpenHaylou** stock headphones and **Phon** open firmware devices, designed with Apple Human Interface Guidelines and Liquid Glass surfaces.
+[![build](https://img.shields.io/github/actions/workflow/status/thebakercat/openhaylou-ios/ci.yml?style=flat-square&label=build)](https://github.com/TheBakerCat/openhaylou-ios/actions/workflows/ci.yml)
+[![release](https://img.shields.io/github/v/release/thebakercat/openhaylou-ios?style=flat-square&color=555)](https://github.com/TheBakerCat/openhaylou-ios/releases)
+[![license](https://img.shields.io/badge/license-BSD--3--Clause-555?style=flat-square)](LICENSE)
+![Telegram](https://telegram-badge.vercel.app/api/telegram-badge?channelId=@thebakerc_at&style=flat-square)
 
-## Architecture
+> [!NOTE]
+> Most of this codebase was written with AI. If you find this unacceptable and are experiencing butthurt, feel free to leave this repository and write your own absolutely true implementation.
 
-- **`OpenHaylouKit`**: Bluetooth LE (`CoreBluetooth`) and Classic (`ExternalAccessory`) transport layer, device state store, telemetry decoding, and `.phonota` firmware update orchestration backed directly by `CPhon` from [`libphon`](../libphon).
-- **`OpenHaylouUI`**: Native SwiftUI views using Liquid Glass styling (`GlassEffectContainer`, semantic system materials) across iOS and macOS.
-- **`OpenHaylouApp`**: Xcode project (`OpenHaylou.xcodeproj`, bundle ID `org.openhaylou.ios`).
-- **`deps/libphon`**: Git submodule providing the native SwiftPM `CPhon` target (recursively pulling `deps/phon-proto`).
+Native Swift companion app for stock Haylou headphones/earbuds and devices running [phon-fw](https://github.com/TheBakerCat/phon-fw), backed by [libphon](https://github.com/TheBakerCat/libphon).
 
-## Building & Testing
+## Structure
+
+- `OpenHaylouKit` — Bluetooth LE (`CoreBluetooth`) and Classic (`ExternalAccessory`) transport, device state store, and OTA orchestration via `CPhon`.
+- `OpenHaylouUI` — SwiftUI interface for iOS and macOS.
+- `OpenHaylouApp` — Xcode app target (`OpenHaylou.xcodeproj`).
+- `deps/libphon` — Git submodule providing `CPhon` and `phon-proto`.
+
+## Download
+
+Prebuilt archives are available on the [Releases](https://github.com/TheBakerCat/openhaylou-ios/releases) page.
+
+## Build & test
 
 ```bash
-git clone --recursive <repo-url>
+git clone --recursive https://github.com/TheBakerCat/openhaylou-ios.git
 cd openhaylou-ios
 
-# Run SwiftPM unit & simulated peer tests
 swift test --no-parallel
 
-# Build iOS Simulator target
 xcodebuild -project OpenHaylou.xcodeproj \
   -scheme OpenHaylouApp \
   -destination 'generic/platform=iOS Simulator' \
   CODE_SIGNING_ALLOWED=NO build
 ```
 
+## Related projects
+
+- Firmware: [phon-fw](https://github.com/TheBakerCat/phon-fw) · Library: [libphon](https://github.com/TheBakerCat/libphon)
+- Other platforms: [Android](https://github.com/TheBakerCat/openhaylou-android) · [Desktop](https://github.com/TheBakerCat/openhaylou-desktop)
+
 ## License
 
-Licensed under the [3-Clause BSD License](LICENSE).
+BSD-3-Clause. See [`LICENSE`](LICENSE).
