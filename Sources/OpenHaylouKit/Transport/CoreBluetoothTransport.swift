@@ -880,6 +880,7 @@ extension CoreBluetoothTransport: CBCentralManagerDelegate, CBPeripheralDelegate
         if let error {
             connectTimeoutItem?.cancel()
             connectTimeoutItem = nil
+            centralManager?.cancelPeripheralConnection(peripheral)
             let err = OpenHaylouTransportError.sessionOpenFailed(error.localizedDescription)
             emitState(.failed, err.localizedDescription)
             connectContinuation?.resume(throwing: err)

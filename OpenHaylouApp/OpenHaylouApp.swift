@@ -7,6 +7,7 @@ import OpenHaylouUI
 
 @main
 struct OpenHaylouApp: App {
+    @Environment(\.scenePhase) private var scenePhase
     @State private var store = OpenHaylouDeviceStore()
 
     var body: some Scene {
@@ -19,6 +20,13 @@ struct OpenHaylouApp: App {
                     await store.bootstrap(autoConnectSimulated: false)
                     #endif
                     store.refreshDiscovery()
+                }
+                .onChange(of: scenePhase) { _, newPhase in
+                    if newPhase == .active {
+                        Task {
+                            await store.handleSceneBecameActive()
+                        }
+                    }
                 }
         }
     }

@@ -1007,6 +1007,7 @@ public final class OpenHaylouDeviceStore {
                     connectionState = .disconnected
                 }
             } catch {
+                await bleTransport.disconnect()
                 if isAutoReconnect {
                     connectionState = isAdapterAvailable ? .reconnecting : .disconnected
                 } else {
@@ -1959,13 +1960,23 @@ public final class OpenHaylouDeviceStore {
         connectionState = .disconnected
     }
 
+    public func handleSceneBecameActive() async {
+        connectedAccessories = accessoryTransport.connectedAccessories()
+        await attemptAutoReconnectIfEligible()
+    }
+
     private func handleBleAdapterStateChange(available: Bool) async {
         if !available {
             isAdapterAvailable = false
             cancelBleAutoReconnect()
             autoConnectingDeviceId = nil
-            coreClient.setAdapterAvailable(false)
             discoveredBleDevices = []
+            #if DEBUG
+            if activeTransportKind == .simulatedS40 {
+                return
+            }
+            #endif
+            coreClient.setAdapterAvailable(false)
             if activeTransportKind == .coreBluetooth || activeDevice?.transportKind == .coreBluetooth {
                 resetHydratedStateToDisconnected()
             }
@@ -1980,9 +1991,7 @@ public final class OpenHaylouDeviceStore {
     private func handleExternalAccessoryConnectUpdate(_ accessories: [DiscoveredHaylouDevice]) async {
         guard autoReconnectLastDevice,
               !userExplicitDisconnect,
-              !otaPhase.isRunning,
-              let record = lastDeviceRecord,
-              record.transportKind == .externalAccessory else {
+              !otaPhase.isRunning else {
             return
         }
         let isSim: Bool
@@ -1994,8 +2003,13 @@ public final class OpenHaylouDeviceStore {
         guard (connectionState != .connected || isSim), connectionState != .connecting else {
             return
         }
-        if let matched = accessories.first(where: { Self.matchesExternalAccessory($0, record: record) }) {
-            await connect(device: matched)
+        if let record = lastDeviceRecord {
+            guard record.transportKind == .externalAccessory else { return }
+            if let matched = accessories.first(where: { Self.matchesExternalAccessory($0, record: record) }) {
+                await connect(device: matched)
+            }
+        } else if let firstStock = accessories.first(where: { $0.transportKind == .externalAccessory }) {
+            await connect(device: firstStock)
         }
     }
 
@@ -2012,7 +2026,13 @@ public final class OpenHaylouDeviceStore {
         guard (connectionState != .connected || isSim), connectionState != .connecting else {
             return
         }
-        guard let record = lastDeviceRecord else { return }
+        guard let record = lastDeviceRecord else {
+            connectedAccessories = accessoryTransport.connectedAccessories()
+            if let firstStock = connectedAccessories.first(where: { $0.transportKind == .externalAccessory }) {
+                await connectInternal(device: firstStock, bleTimeoutSeconds: nil, isAutoReconnect: true)
+            }
+            return
+        }
 
         switch record.transportKind {
         case .externalAccessory:
