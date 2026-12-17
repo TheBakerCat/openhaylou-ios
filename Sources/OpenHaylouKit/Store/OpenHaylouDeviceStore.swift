@@ -3037,7 +3037,7 @@ public final class OpenHaylouDeviceStore {
         }
         isCheckingUpdates = true
         defer { isCheckingUpdates = false }
-        let currentAppVersion = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "0.1.2"
+        let currentAppVersion = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "0.1.3"
         let isPhon = firmwareFlavor == .phon && connectionState == .connected
         let boardSlug = connectedPhonBoardSlug
         do {
