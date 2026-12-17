@@ -10,6 +10,12 @@ public struct OpenHaylouCoreError: LocalizedError, Sendable, Equatable {
     public let code: Int32
     public let message: String
 
+    public init(code: Int32, message: String) {
+        self.code = code
+        let cleaned = PiiRedactor.redact(message).trimmingCharacters(in: .whitespacesAndNewlines)
+        self.message = cleaned.isEmpty ? "Couldn't complete headphone action." : cleaned
+    }
+
     public init(code: Int32, client: OpaquePointer? = nil) {
         self.code = code
         if let client, let cDetail = phon_openhaylou_client_last_error(client) {
@@ -160,9 +166,24 @@ public final class CPhonCoreClient: OpenHaylouCoreClient, @unchecked Sendable {
         private let lock = NSLock()
         private var lastLoggedPhaseRaw: UInt32 = 0xFFFF
         private var lastLoggedQuarter: Int = -1
+        private var lastFailureDetail: String?
 
         init(onProgress: @escaping @Sendable (OtaCoordinatorPhase) -> Void) {
             self.onProgress = onProgress
+        }
+
+        func recordFailureIfNeeded(_ p: phon_rcsp_ota_progress_t) {
+            guard UInt32(p.phase) == PHON_RCSP_OTA_FAILED.rawValue else { return }
+            let msg = PiiRedactor.redact(CPhonCoreClient.stringFromCTuple(p.message))
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !msg.isEmpty else { return }
+            lock.withLock {
+                lastFailureDetail = msg
+            }
+        }
+
+        func latestFailureDetail() -> String? {
+            lock.withLock { lastFailureDetail }
         }
 
         func logTransitionIfNeeded(_ p: phon_rcsp_ota_progress_t) {
@@ -213,6 +234,7 @@ public final class CPhonCoreClient: OpenHaylouCoreClient, @unchecked Sendable {
     private let otaQueue = DispatchQueue(label: "org.openhaylou.ios.core-ota", qos: .userInitiated)
     private let rxQueue = DispatchQueue(label: "org.openhaylou.ios.core-rx", qos: .userInitiated)
     private let handleLock = NSLock()
+    private let adapterLifecycleLock = NSLock()
     private let stateBox = StateCallbackBox()
 
     private var clientPtr: OpaquePointer?
@@ -1278,6 +1300,7 @@ public final class CPhonCoreClient: OpenHaylouCoreClient, @unchecked Sendable {
                                     guard let progressPtr, let ctxPtr else { return }
                                     let box = Unmanaged<OtaProgressBox>.fromOpaque(ctxPtr).takeUnretainedValue()
                                     let rawProgress = progressPtr.pointee
+                                    box.recordFailureIfNeeded(rawProgress)
                                     box.logTransitionIfNeeded(rawProgress)
                                     let mapped = CPhonCoreClient.mapOtaProgress(rawProgress)
                                     box.onProgress(mapped)
@@ -1289,7 +1312,17 @@ public final class CPhonCoreClient: OpenHaylouCoreClient, @unchecked Sendable {
                     }
 
                     guard rc == Int32(PHON_OK.rawValue) else {
-                        let coreErr = OpenHaylouCoreError(code: rc, client: client)
+                        let clientErr = OpenHaylouCoreError(code: rc, client: client)
+                        let fallbackDetail = progressBox.latestFailureDetail()
+                        let hasClientDetail = phon_openhaylou_client_last_error(client).map {
+                            !String(cString: $0).isEmpty
+                        } ?? false
+                        let coreErr: OpenHaylouCoreError
+                        if !hasClientDetail, let fallbackDetail, !fallbackDetail.isEmpty {
+                            coreErr = OpenHaylouCoreError(code: rc, message: fallbackDetail)
+                        } else {
+                            coreErr = clientErr
+                        }
                         Self.otaLogger.warning(
                             "OTA workflow failed (code=\(rc, privacy: .public), detail=\(coreErr.message, privacy: .public))"
                         )
@@ -1329,6 +1362,23 @@ public final class CPhonCoreClient: OpenHaylouCoreClient, @unchecked Sendable {
             if let client = clientOpt {
                 phon_openhaylou_client_disconnect(client)
             }
+        }
+    }
+
+    public func setAdapterAvailable(_ available: Bool) {
+        adapterLifecycleLock.withLock {
+            let (client, ofClient) = handleLock.withLock {
+                (clientPtr, phonClientPtr)
+            }
+            if let client {
+                phon_openhaylou_client_set_adapter_available(client, available)
+            }
+            if let ofClient {
+                phon_gatt_client_set_adapter_available(ofClient, available)
+            }
+        }
+        if !available {
+            notifyTransportDisconnected()
         }
     }
 
@@ -1403,7 +1453,7 @@ public final class CPhonCoreClient: OpenHaylouCoreClient, @unchecked Sendable {
     ) throws -> CoreSessionSnapshot {
         let cached = handleLock.withLock { phonCachedCaps[cacheKey] }
         let capsInfo: PhonCapabilitiesInfo
-        if let cached {
+        if let cached, !cached.synthesizedFallback {
             capsInfo = cached
         } else {
             var cCaps = phon_capabilities_t()
@@ -1433,8 +1483,10 @@ public final class CPhonCoreClient: OpenHaylouCoreClient, @unchecked Sendable {
                     synthesizedFallback: true
                 )
             }
-            handleLock.withLock {
-                phonCachedCaps[cacheKey] = capsInfo
+            if !capsInfo.synthesizedFallback {
+                handleLock.withLock {
+                    phonCachedCaps[cacheKey] = capsInfo
+                }
             }
         }
         handleLock.withLock {
@@ -2020,6 +2072,7 @@ public final class CPhonCoreClient: OpenHaylouCoreClient, @unchecked Sendable {
             phon_gatt_disconnect(ofClient)
         }
         otaQueue.sync {}
+        adapterLifecycleLock.withLock {}
 
         if let client {
             phon_openhaylou_client_destroy(client)

@@ -15,6 +15,7 @@ public final class ExternalAccessoryTransport: NSObject, OpenHaylouPlatformTrans
     private let lock = NSLock()
     private var inboundHandler: (@Sendable (Data) -> Void)?
     private var stateHandler: (@Sendable (ConnectionState, String?) -> Void)?
+    private var accessoriesChangedHandler: (@Sendable ([DiscoveredHaylouDevice]) -> Void)?
     private let modelResolver: @Sendable (String) -> (pid: UInt16, modelName: String, formFactor: DeviceFormFactor)
 
     #if canImport(ExternalAccessory)
@@ -22,12 +23,31 @@ public final class ExternalAccessoryTransport: NSObject, OpenHaylouPlatformTrans
     private var activeSession: EASession?
     private var outboundPackets: [Data] = []
     #endif
+    #if os(iOS) && canImport(ExternalAccessory)
+    private var didConnectObserver: NSObjectProtocol?
+    private var didDisconnectObserver: NSObjectProtocol?
+    private var registeredLocalNotifications = false
+    #endif
 
     public init(
         modelResolver: @escaping @Sendable (String) -> (pid: UInt16, modelName: String, formFactor: DeviceFormFactor)
     ) {
         self.modelResolver = modelResolver
         super.init()
+    }
+
+    deinit {
+        #if os(iOS) && canImport(ExternalAccessory)
+        if let obs = didConnectObserver {
+            NotificationCenter.default.removeObserver(obs)
+        }
+        if let obs = didDisconnectObserver {
+            NotificationCenter.default.removeObserver(obs)
+        }
+        if registeredLocalNotifications {
+            EAAccessoryManager.shared().unregisterForLocalNotifications()
+        }
+        #endif
     }
 
     public static var isAvailableOnCurrentPlatform: Bool {
@@ -76,6 +96,48 @@ public final class ExternalAccessoryTransport: NSObject, OpenHaylouPlatformTrans
         lock.withLock {
             stateHandler = handler
         }
+    }
+
+    public func setAccessoriesChangedHandler(_ handler: (@Sendable ([DiscoveredHaylouDevice]) -> Void)?) {
+        lock.withLock {
+            accessoriesChangedHandler = handler
+        }
+    }
+
+    public func startMonitoring() {
+        #if os(iOS) && canImport(ExternalAccessory)
+        let shouldRegister: Bool = lock.withLock {
+            guard !registeredLocalNotifications else { return false }
+            registeredLocalNotifications = true
+            return true
+        }
+        guard shouldRegister else { return }
+        EAAccessoryManager.shared().registerForLocalNotifications()
+        didConnectObserver = NotificationCenter.default.addObserver(
+            forName: .EAAccessoryDidConnect,
+            object: nil,
+            queue: nil
+        ) { [weak self] _ in
+            guard let self else { return }
+            let cb = self.lock.withLock { self.accessoriesChangedHandler }
+            cb?(self.connectedAccessories())
+        }
+        didDisconnectObserver = NotificationCenter.default.addObserver(
+            forName: .EAAccessoryDidDisconnect,
+            object: nil,
+            queue: nil
+        ) { [weak self] notification in
+            guard let self else { return }
+            if let disconnectedAccessory = notification.userInfo?[EAAccessoryKey] as? EAAccessory {
+                let activeConnId = self.lock.withLock { self.activeSession?.accessory?.connectionID }
+                if activeConnId == disconnectedAccessory.connectionID {
+                    self.closeAccessorySessionSync()
+                }
+            }
+            let cb = self.lock.withLock { self.accessoriesChangedHandler }
+            cb?(self.connectedAccessories())
+        }
+        #endif
     }
 
     public func connect(deviceId: String) async throws {

@@ -726,6 +726,27 @@ public struct DiscoveredHaylouDevice: Identifiable, Sendable, Equatable {
     #endif
 }
 
+/// Persisted Zero-PII record of the most recently connected physical device for auto-reconnect.
+public struct LastDeviceRecord: Codable, Sendable, Equatable {
+    public let stableId: String
+    public let displayName: String
+    public let firmwareFlavor: FirmwareFlavor
+    public let transportKind: ConnectionTransportKind
+
+    public init(
+        stableId: String,
+        displayName: String,
+        firmwareFlavor: FirmwareFlavor,
+        transportKind: ConnectionTransportKind
+    ) {
+        self.stableId = PiiRedactor.redact(stableId)
+        let cleaned = PiiRedactor.redact(displayName).trimmingCharacters(in: .whitespacesAndNewlines)
+        self.displayName = cleaned.isEmpty ? "Haylou Headphones" : cleaned
+        self.firmwareFlavor = firmwareFlavor
+        self.transportKind = transportKind
+    }
+}
+
 /// Capability flags populated from `core` `DeviceCapabilities` or negotiated `PhonCapabilities`.
 public struct DeviceCapabilities: Sendable, Equatable {
     public var supportsAnc: Bool

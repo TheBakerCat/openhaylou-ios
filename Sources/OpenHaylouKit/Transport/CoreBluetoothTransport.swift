@@ -24,6 +24,8 @@ public final class CoreBluetoothTransport: NSObject, OpenHaylouPlatformTransport
     private var inboundHandler: (@Sendable (Data) -> Void)?
     private var stateHandler: (@Sendable (ConnectionState, String?) -> Void)?
     private var discoveryHandler: (@Sendable ([DiscoveredHaylouDevice]) -> Void)?
+    private var adapterStateHandler: (@Sendable (Bool) -> Void)?
+    private var _isAdapterPoweredOn: Bool = false
     private let modelResolver: @Sendable (UInt8) -> (name: String, formFactor: DeviceFormFactor)
 
     #if canImport(CoreBluetooth)
@@ -46,10 +48,19 @@ public final class CoreBluetoothTransport: NSObject, OpenHaylouPlatformTransport
     private var passiveWakeToken: UUID?
     private var pendingServiceDiscoveryCount: Int = 0
     private var pendingScan = false
+    private var pendingScanBackgroundPhonOnly = false
     private let phonServiceCBUUID = CBUUID(string: HaylouTransportConstants.phonServiceUUID)
     private let phonCmdCBUUID = CBUUID(string: HaylouTransportConstants.phonCommandUUID)
     private let phonTelemetryCBUUID = CBUUID(string: HaylouTransportConstants.phonTelemetryUUID)
     private let phonOtaCBUUID = CBUUID(string: HaylouTransportConstants.phonOtaUUID)
+    private let stockBleServiceCBUUIDs: [CBUUID] = [
+        CBUUID(string: HaylouTransportConstants.jieliBleServiceUUID),
+        CBUUID(string: HaylouTransportConstants.vendorBleControlServiceUUID),
+        CBUUID(string: HaylouTransportConstants.haylouControlServiceUUID),
+        CBUUID(string: HaylouTransportConstants.t021FallbackServiceUUID),
+        CBUUID(string: "C010"),
+        CBUUID(string: PHON_UUID_LEGACY_BLE_SERVICE)
+    ]
     #endif
 
     public init(
@@ -77,6 +88,19 @@ public final class CoreBluetoothTransport: NSObject, OpenHaylouPlatformTransport
         lock.unlock()
     }
 
+    public func setAdapterStateHandler(_ handler: (@Sendable (Bool) -> Void)?) {
+        lock.lock()
+        adapterStateHandler = handler
+        lock.unlock()
+    }
+
+    public var isAdapterPoweredOn: Bool {
+        lock.lock()
+        let val = _isAdapterPoweredOn
+        lock.unlock()
+        return val
+    }
+
     public func startScanning() {
         startScanning(backgroundPhonOnly: false)
     }
@@ -87,10 +111,11 @@ public final class CoreBluetoothTransport: NSObject, OpenHaylouPlatformTransport
             guard let self else { return }
             self.ensureCentralInitialized()
             guard let central = self.centralManager else { return }
+            self.pendingScanBackgroundPhonOnly = backgroundPhonOnly
             if central.state == .poweredOn {
                 self.pendingScan = false
                 self.emitState(.scanning, nil)
-                self.collectConnectedPhonPeripherals(central)
+                self.collectConnectedPeripherals(central)
                 let services: [CBUUID]? = backgroundPhonOnly ? [self.phonServiceCBUUID] : nil
                 let opts: [String: Any]? = backgroundPhonOnly
                     ? nil
@@ -102,6 +127,26 @@ public final class CoreBluetoothTransport: NSObject, OpenHaylouPlatformTransport
             } else {
                 self.pendingScan = true
             }
+        }
+        #endif
+    }
+
+    public func retrieveKnownAndConnectedPeripherals(
+        savedDeviceId: String?,
+        savedDisplayName: String?,
+        savedFlavor: FirmwareFlavor?
+    ) {
+        #if canImport(CoreBluetooth)
+        cbQueue.async { [weak self] in
+            guard let self else { return }
+            self.ensureCentralInitialized()
+            guard let central = self.centralManager, central.state == .poweredOn else { return }
+            self.collectConnectedPeripherals(
+                central,
+                savedDeviceId: savedDeviceId,
+                savedDisplayName: savedDisplayName,
+                savedFlavor: savedFlavor
+            )
         }
         #endif
     }
@@ -141,10 +186,15 @@ public final class CoreBluetoothTransport: NSObject, OpenHaylouPlatformTransport
                     }
                     return
                 }
-                guard let peripheral = self.peripheralsById[deviceId] else {
+                let resolvedPeripheral: CBPeripheral? = self.peripheralsById[deviceId] ?? {
+                    guard let uuid = UUID(uuidString: deviceId) else { return nil }
+                    return central.retrievePeripherals(withIdentifiers: [uuid]).first
+                }()
+                guard let peripheral = resolvedPeripheral else {
                     continuation.resume(throwing: OpenHaylouTransportError.deviceNotFound(deviceId))
                     return
                 }
+                self.peripheralsById[deviceId] = peripheral
                 if timeoutSeconds != nil {
                     central.stopScan()
                 }
@@ -347,10 +397,15 @@ public final class CoreBluetoothTransport: NSObject, OpenHaylouPlatformTransport
                         continuation.resume(returning: .unavailable)
                         return
                     }
-                    guard let peripheral = self.peripheralsById[deviceId] else {
+                    let resolvedPeripheral: CBPeripheral? = self.peripheralsById[deviceId] ?? {
+                        guard let uuid = UUID(uuidString: deviceId) else { return nil }
+                        return central.retrievePeripherals(withIdentifiers: [uuid]).first
+                    }()
+                    guard let peripheral = resolvedPeripheral else {
                         continuation.resume(returning: .unavailable)
                         return
                     }
+                    self.peripheralsById[deviceId] = peripheral
                     if let prevCont = self.passiveWakeContinuation {
                         self.passiveWakeContinuation = nil
                         prevCont.resume(returning: .transientFailure)
@@ -422,6 +477,14 @@ public final class CoreBluetoothTransport: NSObject, OpenHaylouPlatformTransport
         cb?(list)
     }
 
+    private func emitAdapterState(_ available: Bool) {
+        lock.lock()
+        _isAdapterPoweredOn = available
+        let cb = adapterStateHandler
+        lock.unlock()
+        cb?(available)
+    }
+
     #if canImport(CoreBluetooth)
     private func ensureCentralInitialized() {
         if centralManager == nil {
@@ -429,9 +492,75 @@ public final class CoreBluetoothTransport: NSObject, OpenHaylouPlatformTransport
         }
     }
 
-    private func collectConnectedPhonPeripherals(_ central: CBCentralManager) {
-        let connected = central.retrieveConnectedPeripherals(withServices: [phonServiceCBUUID])
-        for peripheral in connected {
+    private func clearActiveBluetoothSessionOnQueue() {
+        connectTimeoutItem?.cancel()
+        connectTimeoutItem = nil
+        activePeripheral = nil
+        activeFlavor = .stockHaylou
+        writeCharacteristic = nil
+        notifyCharacteristic = nil
+        phonCmdCharacteristic = nil
+        phonTelemetryCharacteristic = nil
+        phonOtaCharacteristic = nil
+        phonPendingNotifyChars.removeAll()
+        pendingServiceDiscoveryCount = 0
+    }
+
+    private func registerConnectedStockPeripheral(
+        _ peripheral: CBPeripheral,
+        savedDeviceId: String?,
+        savedDisplayName: String?,
+        savedFlavor: FirmwareFlavor?
+    ) -> Bool {
+        let id = peripheral.identifier.uuidString
+        guard discoveredById[id] == nil else { return false }
+        let trimmedName = peripheral.name?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let matchedPid = BleAdvertisementParser.matchKnownAdvertisedName(trimmedName)
+        let isSavedMatch = (savedDeviceId == id)
+        guard matchedPid != nil || isSavedMatch else { return false }
+
+        peripheralsById[id] = peripheral
+        let effectiveName: String
+        if let trimmedName, !trimmedName.isEmpty {
+            effectiveName = trimmedName
+        } else if isSavedMatch, let savedDisplayName, !savedDisplayName.isEmpty {
+            effectiveName = savedDisplayName
+        } else {
+            effectiveName = "Haylou Headphones"
+        }
+        let fallbackPid = matchedPid
+            ?? BleAdvertisementParser.matchKnownAdvertisedName(effectiveName)
+            ?? HaylouTransportConstants.s40ProductId
+        let resolved = modelResolver(fallbackPid)
+        let flavor: FirmwareFlavor = isSavedMatch ? (savedFlavor ?? .stockHaylou) : .stockHaylou
+        var profile = phon_device_profile_t()
+        let modelId: UInt16? = (phon_registry_find_by_pid(UInt16(fallbackPid), &profile) == Int32(PHON_OK.rawValue))
+            ? profile.model_id
+            : nil
+        discoveredById[id] = DiscoveredHaylouDevice(
+            id: id,
+            name: effectiveName,
+            pid: UInt16(fallbackPid),
+            modelId: modelId,
+            modelName: resolved.name,
+            formFactor: resolved.formFactor,
+            transportKind: .coreBluetooth,
+            firmwareFlavor: flavor,
+            rssi: -40,
+            redactedAddress: PiiRedactor.redactedMac
+        )
+        return true
+    }
+
+    private func collectConnectedPeripherals(
+        _ central: CBCentralManager,
+        savedDeviceId: String? = nil,
+        savedDisplayName: String? = nil,
+        savedFlavor: FirmwareFlavor? = nil
+    ) {
+        var didChange = false
+        let connectedPhon = central.retrieveConnectedPeripherals(withServices: [phonServiceCBUUID])
+        for peripheral in connectedPhon {
             let id = peripheral.identifier.uuidString
             peripheralsById[id] = peripheral
             let parsed = BleAdvertisementParser.parsePhon(
@@ -470,8 +599,39 @@ public final class CoreBluetoothTransport: NSObject, OpenHaylouPlatformTransport
                 rssi: -40,
                 redactedAddress: PiiRedactor.redactedMac
             )
+            didChange = true
         }
-        if !connected.isEmpty {
+
+        let connectedStock = central.retrieveConnectedPeripherals(withServices: stockBleServiceCBUUIDs)
+        for peripheral in connectedStock {
+            if registerConnectedStockPeripheral(
+                peripheral,
+                savedDeviceId: savedDeviceId,
+                savedDisplayName: savedDisplayName,
+                savedFlavor: savedFlavor
+            ) {
+                didChange = true
+            }
+        }
+
+        if let savedDeviceId, let uuid = UUID(uuidString: savedDeviceId) {
+            let retrieved = central.retrievePeripherals(withIdentifiers: [uuid])
+            for peripheral in retrieved {
+                let id = peripheral.identifier.uuidString
+                peripheralsById[id] = peripheral
+                if peripheral.state == .connected,
+                   registerConnectedStockPeripheral(
+                       peripheral,
+                       savedDeviceId: savedDeviceId,
+                       savedDisplayName: savedDisplayName,
+                       savedFlavor: savedFlavor
+                   ) {
+                    didChange = true
+                }
+            }
+        }
+
+        if didChange {
             emitSortedDiscovered()
         }
     }
@@ -493,31 +653,74 @@ extension CoreBluetoothTransport: CBCentralManagerDelegate, CBPeripheralDelegate
     public func centralManagerDidUpdateState(_ central: CBCentralManager) {
         switch central.state {
         case .poweredOn:
+            emitAdapterState(true)
             if pendingScan {
                 pendingScan = false
+                let bgOnly = pendingScanBackgroundPhonOnly
                 emitState(.scanning, nil)
-                collectConnectedPhonPeripherals(central)
+                collectConnectedPeripherals(central)
+                let services: [CBUUID]? = bgOnly ? [phonServiceCBUUID] : nil
+                let opts: [String: Any]? = bgOnly
+                    ? nil
+                    : [CBCentralManagerScanOptionAllowDuplicatesKey: true]
                 central.scanForPeripherals(
-                    withServices: nil,
-                    options: [CBCentralManagerScanOptionAllowDuplicatesKey: true]
+                    withServices: services,
+                    options: opts
                 )
             }
         case .unauthorized:
+            clearActiveBluetoothSessionOnQueue()
+            discoveredById.removeAll()
+            peripheralsById.removeAll()
+            emitDiscovered([])
             if let cont = passiveWakeContinuation {
                 passiveWakeContinuation = nil
                 passiveWakePeripheral = nil
                 passiveWakeToken = nil
                 cont.resume(returning: .unavailable)
             }
+            if let cont = connectContinuation {
+                connectContinuation = nil
+                cont.resume(throwing: OpenHaylouTransportError.bluetoothUnauthorized)
+            }
+            emitAdapterState(false)
             emitState(.failed, OpenHaylouTransportError.bluetoothUnauthorized.localizedDescription)
-        case .poweredOff:
+        case .unsupported:
+            clearActiveBluetoothSessionOnQueue()
+            discoveredById.removeAll()
+            peripheralsById.removeAll()
+            emitDiscovered([])
             if let cont = passiveWakeContinuation {
                 passiveWakeContinuation = nil
                 passiveWakePeripheral = nil
                 passiveWakeToken = nil
                 cont.resume(returning: .unavailable)
             }
-            emitState(.disconnected, "Bluetooth is turned off")
+            let err = OpenHaylouTransportError.unsupportedPlatform("Bluetooth LE is not supported on this device.")
+            if let cont = connectContinuation {
+                connectContinuation = nil
+                cont.resume(throwing: err)
+            }
+            emitAdapterState(false)
+            emitState(.failed, err.localizedDescription)
+        case .poweredOff, .resetting:
+            let detail = central.state == .resetting ? "Bluetooth is resetting" : "Bluetooth is turned off"
+            clearActiveBluetoothSessionOnQueue()
+            discoveredById.removeAll()
+            peripheralsById.removeAll()
+            emitDiscovered([])
+            if let cont = passiveWakeContinuation {
+                passiveWakeContinuation = nil
+                passiveWakePeripheral = nil
+                passiveWakeToken = nil
+                cont.resume(returning: .unavailable)
+            }
+            if let cont = connectContinuation {
+                connectContinuation = nil
+                cont.resume(throwing: OpenHaylouTransportError.bluetoothUnavailable(detail))
+            }
+            emitAdapterState(false)
+            emitState(.disconnected, detail)
         default:
             break
         }

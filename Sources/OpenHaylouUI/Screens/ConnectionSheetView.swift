@@ -124,6 +124,25 @@ public struct ConnectionSheetView: View {
                 }
                 #endif
 
+                Section {
+                    Toggle(isOn: $store.autoReconnectLastDevice) {
+                        AlignedRowLabel(
+                            symbol: "arrow.triangle.2.circlepath",
+                            title: "Auto-Reconnect Last Device",
+                            subtitle: store.lastDeviceRecord.map { "Last: \($0.displayName)" }
+                                ?? "Reconnect automatically when nearby"
+                        )
+                    }
+                    .tint(OpenHaylouTheme.accent)
+                    .padding(.vertical, OpenHaylouTheme.Spacing.xxs)
+                    .listRowBackground(
+                        Color.clear
+                            .liquidGlassSurface(cornerRadius: OpenHaylouTheme.Radius.control, interactive: true)
+                    )
+                } header: {
+                    Text("Connection")
+                }
+
                 if store.connectionState == .connected {
                     Section {
                         Button(role: .destructive) {
@@ -151,7 +170,9 @@ public struct ConnectionSheetView: View {
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Done") {
-                        store.stopDiscovery()
+                        if !store.isAwaitingBleAutoReconnect {
+                            store.stopDiscovery()
+                        }
                         dismiss()
                     }
                 }
@@ -160,7 +181,9 @@ public struct ConnectionSheetView: View {
                 store.refreshDiscovery()
             }
             .onDisappear {
-                store.stopDiscovery()
+                if !store.isAwaitingBleAutoReconnect {
+                    store.stopDiscovery()
+                }
             }
         }
     }

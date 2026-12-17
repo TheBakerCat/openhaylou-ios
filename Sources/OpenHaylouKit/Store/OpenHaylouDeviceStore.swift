@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: BSD-3-Clause
 
 import Foundation
+import CryptoKit
 import Observation
 
 /// Snapshot returned by the C++ `openhaylou` core session (`c_api.h`) after state updates or sync.
@@ -192,6 +193,7 @@ public protocol OpenHaylouCoreClient: AnyObject, Sendable {
         onProgress: @escaping @Sendable (OtaCoordinatorPhase) -> Void
     ) async throws -> CoreSessionSnapshot
     func cancelOtaHandshake()
+    func setAdapterAvailable(_ available: Bool)
     func notifyTransportDisconnected()
     func setPhonMultipointObserver(_ observer: (@Sendable (MultipointSettings) -> Void)?)
     func setPhonExtendedObserver(_ observer: (@Sendable (CPhonCoreClient.PhonExtendedSyncUpdate) -> Void)?)
@@ -281,6 +283,7 @@ public extension OpenHaylouCoreClient {
         try await runOtaUpdate(ufwData: phonotaData, onProgress: onProgress)
     }
     func cancelOtaHandshake() {}
+    func setAdapterAvailable(_ available: Bool) {}
     func notifyTransportDisconnected() {}
     func setPhonMultipointObserver(_ observer: (@Sendable (MultipointSettings) -> Void)?) {}
     func setPhonExtendedObserver(_ observer: (@Sendable (CPhonCoreClient.PhonExtendedSyncUpdate) -> Void)?) {}
@@ -491,7 +494,42 @@ public final class OpenHaylouDeviceStore {
 
     public static let dismissedCrashFingerprintKey = "openhaylou.dismissedCrashFingerprint"
     public static let crashFirstSeenTimestampsKey = "openhaylou.deviceLogs.crashFirstSeenAt"
+    public static let lastDeviceRecordKey = "openhaylou.lastDeviceRecord"
+    public static let autoReconnectLastDeviceKey = "openhaylou.autoReconnectLastDevice"
     private static let maxPersistedCrashTimestamps = 64
+
+    public private(set) var lastDeviceRecord: LastDeviceRecord?
+    public var autoReconnectLastDevice: Bool {
+        didSet {
+            appDefaults.set(autoReconnectLastDevice, forKey: Self.autoReconnectLastDeviceKey)
+            if !autoReconnectLastDevice {
+                cancelBleAutoReconnect()
+                if connectionState == .reconnecting {
+                    connectionState = .disconnected
+                }
+            } else if !userExplicitDisconnect, isAdapterAvailable {
+                Task { [weak self] in
+                    await self?.attemptAutoReconnectIfEligible()
+                }
+            }
+        }
+    }
+    public private(set) var isAdapterAvailable: Bool = true
+
+    public var isAwaitingBleAutoReconnect: Bool {
+        let isSim: Bool
+        #if DEBUG
+        isSim = activeTransportKind == .simulatedS40
+        #else
+        isSim = false
+        #endif
+        return autoReconnectLastDevice
+            && !userExplicitDisconnect
+            && isAdapterAvailable
+            && !otaPhase.isRunning
+            && (connectionState != .connected || isSim)
+            && lastDeviceRecord?.transportKind == .coreBluetooth
+    }
 
     private var userExplicitDisconnect: Bool = false
     private var autoConnectingDeviceId: String?
@@ -544,6 +582,13 @@ public final class OpenHaylouDeviceStore {
         self.appDefaults = appDefaults
         self.releaseUpdater = releaseUpdater ?? GitHubReleaseUpdater(userDefaults: appDefaults)
         self.autoSaveDelay = autoSaveDelay
+        if let rawRecord = appDefaults.data(forKey: Self.lastDeviceRecordKey),
+           let decoded = try? JSONDecoder().decode(LastDeviceRecord.self, from: rawRecord) {
+            self.lastDeviceRecord = decoded
+        } else {
+            self.lastDeviceRecord = nil
+        }
+        self.autoReconnectLastDevice = appDefaults.object(forKey: Self.autoReconnectLastDeviceKey) as? Bool ?? true
         self.catalogModels = coreClient.catalogModels()
 
         self.bleTransport = CoreBluetoothTransport { pid in
@@ -624,19 +669,32 @@ public final class OpenHaylouDeviceStore {
                 self?.handleDiscoveredBleDevices(devices)
             }
         }
+        bleTransport.setAdapterStateHandler { [weak self] available in
+            Task { @MainActor [weak self] in
+                await self?.handleBleAdapterStateChange(available: available)
+            }
+        }
         bleTransport.setStateHandler { [weak self] state, detail in
             Task { @MainActor [weak self] in
                 guard let self else { return }
                 if self.activeTransportKind == .coreBluetooth {
+                    if !self.isAdapterAvailable && (state == .disconnected || state == .failed) {
+                        self.resetHydratedStateToDisconnected()
+                        if let detail {
+                            self.lastBannerMessage = PiiRedactor.redact(detail)
+                        }
+                        return
+                    }
                     self.connectionState = state
                     if state == .disconnected || state == .failed {
                         self.deviceLogs = []
                         self.coreClient.notifyTransportDisconnected()
-                        if !self.userExplicitDisconnect,
+                        if self.isAdapterAvailable,
+                           self.autoReconnectLastDevice,
+                           !self.userExplicitDisconnect,
                            !self.otaPhase.isRunning,
                            let retained = self.activeDevice,
-                           retained.transportKind == .coreBluetooth,
-                           retained.firmwareFlavor == .phon {
+                           retained.transportKind == .coreBluetooth {
                             self.scheduleBleAutoReconnect(for: retained)
                         }
                     }
@@ -644,6 +702,13 @@ public final class OpenHaylouDeviceStore {
                         self.lastBannerMessage = PiiRedactor.redact(detail)
                     }
                 }
+            }
+        }
+        accessoryTransport.setAccessoriesChangedHandler { [weak self] accessories in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.connectedAccessories = accessories
+                await self.handleExternalAccessoryConnectUpdate(accessories)
             }
         }
         accessoryTransport.setStateHandler { [weak self] state, detail in
@@ -666,7 +731,9 @@ public final class OpenHaylouDeviceStore {
     public func bootstrap(autoConnectSimulated: Bool = true) async {
         catalogModels = coreClient.catalogModels()
         savedCustomProfiles = await presetStore.loadProfiles()
+        accessoryTransport.startMonitoring()
         connectedAccessories = accessoryTransport.connectedAccessories()
+        await attemptAutoReconnectIfEligible()
         #if DEBUG
         if autoConnectSimulated && connectionState == .disconnected {
             await connectSimulatedS40()
@@ -682,9 +749,15 @@ public final class OpenHaylouDeviceStore {
     // MARK: - Discovery & Universal Connection
 
     public func refreshDiscovery() {
-        userExplicitDisconnect = false
         catalogModels = coreClient.catalogModels()
         connectedAccessories = accessoryTransport.connectedAccessories()
+        if let record = lastDeviceRecord, record.transportKind == .coreBluetooth {
+            bleTransport.retrieveKnownAndConnectedPeripherals(
+                savedDeviceId: record.stableId,
+                savedDisplayName: record.displayName,
+                savedFlavor: record.firmwareFlavor
+            )
+        }
         bleTransport.startScanning()
     }
 
@@ -693,27 +766,56 @@ public final class OpenHaylouDeviceStore {
         autoConnectIfReady: Bool = true
     ) {
         discoveredBleDevices = devices
-        let canAutoReplace: Bool
+        let isSimulatedSession: Bool
         #if DEBUG
-        canAutoReplace = activeTransportKind == .simulatedS40 || connectionState == .disconnected || connectionState == .failed
+        isSimulatedSession = activeTransportKind == .simulatedS40
         #else
-        canAutoReplace = connectionState == .disconnected || connectionState == .failed
+        isSimulatedSession = false
         #endif
+        let canAutoReplace = isSimulatedSession
+            || connectionState == .disconnected
+            || connectionState == .failed
+            || connectionState == .reconnecting
+            || connectionState == .scanning
         guard autoConnectIfReady,
+              isAdapterAvailable,
               !userExplicitDisconnect,
               canAutoReplace,
               connectionState != .connecting,
-              connectionState != .connected else {
+              (connectionState != .connected || isSimulatedSession) else {
             return
         }
-        if let phon = devices.first(where: {
-            $0.firmwareFlavor == .phon && ($0.phonBeacon?.isConnectableReady ?? true)
-        }), autoConnectingDeviceId != phon.id {
-            autoConnectingDeviceId = phon.id
+
+        let target: DiscoveredHaylouDevice?
+        if let record = lastDeviceRecord, record.transportKind == .coreBluetooth {
+            guard autoReconnectLastDevice else { return }
+            if let savedMatch = devices.first(where: { dev in
+                guard dev.id == record.stableId else { return false }
+                if dev.firmwareFlavor == .phon {
+                    return dev.phonBeacon?.isConnectableReady ?? true
+                }
+                return true
+            }) {
+                target = savedMatch
+            } else if record.firmwareFlavor == .phon {
+                target = devices.first(where: {
+                    $0.firmwareFlavor == .phon && ($0.phonBeacon?.isConnectableReady ?? true)
+                })
+            } else {
+                target = nil
+            }
+        } else {
+            target = devices.first(where: {
+                $0.firmwareFlavor == .phon && ($0.phonBeacon?.isConnectableReady ?? true)
+            })
+        }
+
+        if let target, autoConnectingDeviceId != target.id {
+            autoConnectingDeviceId = target.id
             Task { [weak self] in
                 guard let self else { return }
-                await self.connect(device: phon)
-                if self.autoConnectingDeviceId == phon.id {
+                await self.connect(device: target)
+                if self.autoConnectingDeviceId == target.id {
                     self.autoConnectingDeviceId = nil
                 }
             }
@@ -838,7 +940,8 @@ public final class OpenHaylouDeviceStore {
 
     private func connectInternal(
         device: DiscoveredHaylouDevice,
-        bleTimeoutSeconds: TimeInterval?
+        bleTimeoutSeconds: TimeInterval?,
+        isAutoReconnect: Bool = false
     ) async {
         switch device.transportKind {
         #if DEBUG
@@ -853,9 +956,15 @@ public final class OpenHaylouDeviceStore {
             }
         #endif
         case .coreBluetooth:
+            guard isAdapterAvailable else {
+                connectionState = .disconnected
+                return
+            }
             activeTransportKind = .coreBluetooth
-            connectionState = .connecting
-            lastBannerMessage = nil
+            connectionState = isAutoReconnect ? .reconnecting : .connecting
+            if !isAutoReconnect {
+                lastBannerMessage = nil
+            }
             deviceLogs = []
             if device.firmwareFlavor == .phon {
                 prepareProPeqCache(forDeviceId: device.id)
@@ -886,20 +995,31 @@ public final class OpenHaylouDeviceStore {
                         applySnapshot(synced)
                     }
                 }
+                saveLastDeviceRecord(
+                    for: device,
+                    resolvedName: identity.bluetoothName.isEmpty ? device.name : identity.bluetoothName,
+                    resolvedFlavor: firmwareFlavor
+                )
                 connectionState = .connected
                 hapticTick &+= 1
             } catch is CancellationError {
-                if connectionState == .connecting {
+                if connectionState == .connecting || connectionState == .reconnecting {
                     connectionState = .disconnected
                 }
             } catch {
-                connectionState = .failed
-                lastBannerMessage = PiiRedactor.redact(error.localizedDescription)
+                if isAutoReconnect {
+                    connectionState = isAdapterAvailable ? .reconnecting : .disconnected
+                } else {
+                    connectionState = .failed
+                    lastBannerMessage = PiiRedactor.redact(error.localizedDescription)
+                }
             }
         case .externalAccessory:
             activeTransportKind = .externalAccessory
-            connectionState = .connecting
-            lastBannerMessage = nil
+            connectionState = isAutoReconnect ? .reconnecting : .connecting
+            if !isAutoReconnect {
+                lastBannerMessage = nil
+            }
             deviceLogs = []
             do {
                 let snapshot = try await coreClient.attachPlatformTransport(
@@ -915,11 +1035,20 @@ public final class OpenHaylouDeviceStore {
                 if let synced = try? await coreClient.refreshAllState() {
                     applySnapshot(synced)
                 }
+                saveLastDeviceRecord(
+                    for: device,
+                    resolvedName: identity.bluetoothName.isEmpty ? device.name : identity.bluetoothName,
+                    resolvedFlavor: firmwareFlavor
+                )
                 connectionState = .connected
                 hapticTick &+= 1
             } catch {
-                connectionState = .failed
-                lastBannerMessage = PiiRedactor.redact(error.localizedDescription)
+                if isAutoReconnect {
+                    connectionState = .disconnected
+                } else {
+                    connectionState = .failed
+                    lastBannerMessage = PiiRedactor.redact(error.localizedDescription)
+                }
             }
         }
     }
@@ -1250,6 +1379,14 @@ public final class OpenHaylouDeviceStore {
         do {
             let snapshot = try await coreClient.setBluetoothName(safeName)
             applySnapshot(snapshot)
+            if let activeDevice,
+               activeDevice.transportKind == .coreBluetooth || activeDevice.transportKind == .externalAccessory {
+                saveLastDeviceRecord(
+                    for: activeDevice,
+                    resolvedName: snapshot.identity.bluetoothName,
+                    resolvedFlavor: snapshot.firmwareFlavor
+                )
+            }
             hapticTick &+= 1
             return true
         } catch {
@@ -1578,6 +1715,7 @@ public final class OpenHaylouDeviceStore {
         guard !otaPhase.isRunning else { return }
 
         otaPhase = .primingSppSlot
+        lastBannerMessage = nil
         hapticTick &+= 1
         do {
             let onProgress: @Sendable (OtaCoordinatorPhase) -> Void = { [weak self] phase in
@@ -1600,12 +1738,16 @@ public final class OpenHaylouDeviceStore {
             if otaPhase == .failed(reason: "Update cancelled.") {
                 return
             }
-            otaPhase = .failed(reason: Self.friendlyOtaFailureReason(code: coreErr.code, detail: coreErr.message))
+            let reason = Self.friendlyOtaFailureReason(code: coreErr.code, detail: coreErr.message)
+            otaPhase = .failed(reason: reason)
+            lastBannerMessage = reason
         } catch {
             if otaPhase == .failed(reason: "Update cancelled.") {
                 return
             }
-            otaPhase = .failed(reason: "Update couldn't be completed. Keep headphones nearby and try again.")
+            let reason = "Update couldn't be completed. Keep headphones nearby and try again."
+            otaPhase = .failed(reason: reason)
+            lastBannerMessage = reason
         }
     }
 
@@ -1634,10 +1776,21 @@ public final class OpenHaylouDeviceStore {
         hapticTick &+= 1
     }
 
+    nonisolated private static func isDetailedRcspOtaDiagnostic(_ lowerDetail: String) -> Bool {
+        lowerDetail.contains("0x8e")
+            || lowerDetail.contains("remote_file_not_match")
+            || lowerDetail.contains("flash/bank layout")
+            || lowerDetail.contains("flash mismatch")
+            || lowerDetail.contains("incompatible stock flash")
+            || lowerDetail.contains("rfcomm read timeout")
+    }
+
     /// Maps `phon_error_code_t` and non-PII `core` diagnostic detail to plain Apple HIG consumer copy
-    /// without ever masking non-timeout errors as timeouts or exposing protocol/hex jargon.
+    /// without ever masking non-timeout errors as timeouts or exposing protocol/hex jargon,
+    /// while preserving `libphon`'s clear `0x8E` flash-layout vs stall explanations.
     nonisolated public static func friendlyOtaFailureReason(code: Int32, detail: String = "") -> String {
         let lower = detail.lowercased()
+        let cleanedDetail = PiiRedactor.redact(detail).trimmingCharacters(in: .whitespacesAndNewlines)
         if code == 13 || lower.contains("cancel") {
             return "Update cancelled."
         }
@@ -1676,10 +1829,19 @@ public final class OpenHaylouDeviceStore {
             }
             return "Charge your headphones to at least 50% and disconnect secondary devices before updating."
         case 11: // PHON_ERR_OTA_TRANSFER
+            if isDetailedRcspOtaDiagnostic(lower), !cleanedDetail.isEmpty {
+                return cleanedDetail
+            }
             return "Software transfer was interrupted. Keep your headphones powered on and try again."
         case 12: // PHON_ERR_OTA_VERIFICATION
+            if isDetailedRcspOtaDiagnostic(lower), !cleanedDetail.isEmpty {
+                return cleanedDetail
+            }
             return "Update verification failed on your headphones. No changes were applied — please try again."
         default:
+            if isDetailedRcspOtaDiagnostic(lower), !cleanedDetail.isEmpty {
+                return cleanedDetail
+            }
             if lower.contains("timed out") {
                 return "Update connection timed out. Close other audio apps and try again."
             }
@@ -1714,6 +1876,180 @@ public final class OpenHaylouDeviceStore {
         return result
     }
 
+    public static func stableDeviceId(for device: DiscoveredHaylouDevice) -> String {
+        switch device.transportKind {
+        case .coreBluetooth:
+            return PiiRedactor.redact(device.id)
+        case .externalAccessory:
+            let seed = "ea|\(PiiRedactor.redact(device.name))|\(device.pid)|\(device.modelName)"
+            let digest = SHA256.hash(data: Data(seed.utf8))
+            let hex = digest.prefix(16).map { String(format: "%02x", $0) }.joined()
+            return "ea-hash-\(hex)"
+        #if DEBUG
+        case .simulatedS40:
+            return PiiRedactor.redact(device.id)
+        #endif
+        }
+    }
+
+    private static func matchesExternalAccessory(_ accessory: DiscoveredHaylouDevice, record: LastDeviceRecord) -> Bool {
+        guard accessory.transportKind == .externalAccessory,
+              record.transportKind == .externalAccessory else {
+            return false
+        }
+        if accessory.id == record.stableId || stableDeviceId(for: accessory) == record.stableId {
+            return true
+        }
+        return !record.displayName.isEmpty
+            && accessory.name.caseInsensitiveCompare(record.displayName) == .orderedSame
+    }
+
+    private func saveLastDeviceRecord(
+        for device: DiscoveredHaylouDevice,
+        resolvedName: String? = nil,
+        resolvedFlavor: FirmwareFlavor? = nil
+    ) {
+        guard device.transportKind == .coreBluetooth || device.transportKind == .externalAccessory else {
+            return
+        }
+        let trimmed = resolvedName?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let effectiveName = (trimmed?.isEmpty == false) ? trimmed! : device.name
+        let record = LastDeviceRecord(
+            stableId: Self.stableDeviceId(for: device),
+            displayName: effectiveName,
+            firmwareFlavor: resolvedFlavor ?? device.firmwareFlavor,
+            transportKind: device.transportKind
+        )
+        lastDeviceRecord = record
+        if let encoded = try? JSONEncoder().encode(record) {
+            appDefaults.set(encoded, forKey: Self.lastDeviceRecordKey)
+        }
+    }
+
+    private func resetHydratedStateToDisconnected() {
+        cancelAutoSaveProPeq()
+        activeDevice = nil
+        deviceLogs = []
+        crashDump = CrashDumpSummary()
+        phonCapabilities = nil
+        phonBuildInfo = nil
+        auracastSources = []
+        isScanningAuracast = false
+        isFindingDevice = false
+        if otaPhase.isRunning {
+            otaPhase = .failed(reason: "Bluetooth was turned off during update.")
+        }
+        identity = DeviceIdentity()
+        capabilities = .s40Default
+        battery = BatteryTelemetry(headsetPercent: nil)
+        firmwareFlavor = .stockHaylou
+        listeningMode = .off
+        ancLevel = .deep
+        windNoiseReduction = false
+        eqSelection = .builtIn(.balancedDefault)
+        customBands = EqualizerBand.flat10Band
+        spatialMode = .off
+        spatialScene = .music
+        gameModeEnabled = false
+        multipointEnabled = false
+        multipointPeers = []
+        ldacEnabled = false
+        wearDetectionEnabled = false
+        touchSleepModeEnabled = false
+        connectionState = .disconnected
+    }
+
+    private func handleBleAdapterStateChange(available: Bool) async {
+        if !available {
+            isAdapterAvailable = false
+            cancelBleAutoReconnect()
+            autoConnectingDeviceId = nil
+            coreClient.setAdapterAvailable(false)
+            discoveredBleDevices = []
+            if activeTransportKind == .coreBluetooth || activeDevice?.transportKind == .coreBluetooth {
+                resetHydratedStateToDisconnected()
+            }
+            return
+        }
+
+        isAdapterAvailable = true
+        coreClient.setAdapterAvailable(true)
+        await attemptAutoReconnectIfEligible()
+    }
+
+    private func handleExternalAccessoryConnectUpdate(_ accessories: [DiscoveredHaylouDevice]) async {
+        guard autoReconnectLastDevice,
+              !userExplicitDisconnect,
+              !otaPhase.isRunning,
+              let record = lastDeviceRecord,
+              record.transportKind == .externalAccessory else {
+            return
+        }
+        let isSim: Bool
+        #if DEBUG
+        isSim = activeTransportKind == .simulatedS40
+        #else
+        isSim = false
+        #endif
+        guard (connectionState != .connected || isSim), connectionState != .connecting else {
+            return
+        }
+        if let matched = accessories.first(where: { Self.matchesExternalAccessory($0, record: record) }) {
+            await connect(device: matched)
+        }
+    }
+
+    private func attemptAutoReconnectIfEligible() async {
+        guard autoReconnectLastDevice, !userExplicitDisconnect, !otaPhase.isRunning else {
+            return
+        }
+        let isSim: Bool
+        #if DEBUG
+        isSim = activeTransportKind == .simulatedS40
+        #else
+        isSim = false
+        #endif
+        guard (connectionState != .connected || isSim), connectionState != .connecting else {
+            return
+        }
+        guard let record = lastDeviceRecord else { return }
+
+        switch record.transportKind {
+        case .externalAccessory:
+            connectedAccessories = accessoryTransport.connectedAccessories()
+            if let matched = connectedAccessories.first(where: { Self.matchesExternalAccessory($0, record: record) }) {
+                await connectInternal(device: matched, bleTimeoutSeconds: nil, isAutoReconnect: true)
+            }
+        case .coreBluetooth:
+            guard isAdapterAvailable else { return }
+            bleTransport.retrieveKnownAndConnectedPeripherals(
+                savedDeviceId: record.stableId,
+                savedDisplayName: record.displayName,
+                savedFlavor: record.firmwareFlavor
+            )
+            let resolvedPid = BleAdvertisementParser.matchKnownAdvertisedName(record.displayName)
+                ?? HaylouTransportConstants.s40ProductId
+            let resolved = coreClient.resolveModel(pid: UInt16(resolvedPid))
+            let target = DiscoveredHaylouDevice(
+                id: record.stableId,
+                name: record.displayName,
+                pid: UInt16(resolvedPid),
+                modelName: resolved.name,
+                formFactor: resolved.formFactor,
+                transportKind: .coreBluetooth,
+                firmwareFlavor: record.firmwareFlavor,
+                rssi: nil,
+                redactedAddress: PiiRedactor.redactedMac
+            )
+            bleTransport.startScanning(backgroundPhonOnly: false)
+            scheduleBleAutoReconnect(for: target)
+        #if DEBUG
+        case .simulatedS40:
+            break
+        #endif
+        }
+    }
+
     private func cancelBleAutoReconnect() {
         bleAutoReconnectTask?.cancel()
         bleAutoReconnectTask = nil
@@ -1721,42 +2057,95 @@ public final class OpenHaylouDeviceStore {
     }
 
     private func scheduleBleAutoReconnect(for device: DiscoveredHaylouDevice) {
-        guard !userExplicitDisconnect, bleAutoReconnectTask == nil else { return }
+        guard autoReconnectLastDevice,
+              !userExplicitDisconnect,
+              isAdapterAvailable,
+              !otaPhase.isRunning,
+              bleAutoReconnectTask == nil else {
+            return
+        }
         bleAutoReconnectTask = Task { @MainActor [weak self] in
             defer { self?.bleAutoReconnectTask = nil }
+            let isSimulatedSessionNow: () -> Bool = { [weak self] in
+                guard let self else { return false }
+                #if DEBUG
+                return self.activeTransportKind == .simulatedS40
+                #else
+                return false
+                #endif
+            }
             let delaysMs = [900, 2200, 4500]
             for waitMs in delaysMs {
                 try? await Task.sleep(for: .milliseconds(waitMs))
-                guard let self, !Task.isCancelled, !self.userExplicitDisconnect, !self.otaPhase.isRunning else {
+                guard let self,
+                      !Task.isCancelled,
+                      self.autoReconnectLastDevice,
+                      !self.userExplicitDisconnect,
+                      self.isAdapterAvailable,
+                      !self.otaPhase.isRunning else {
                     return
                 }
-                if self.connectionState == .connected { return }
+                if self.connectionState == .connected && !isSimulatedSessionNow() { return }
+                self.bleTransport.retrieveKnownAndConnectedPeripherals(
+                    savedDeviceId: device.id,
+                    savedDisplayName: device.name,
+                    savedFlavor: device.firmwareFlavor
+                )
                 self.bleTransport.startScanning(backgroundPhonOnly: device.firmwareFlavor == .phon)
                 try? await Task.sleep(for: .milliseconds(450))
-                guard !Task.isCancelled, !self.userExplicitDisconnect, !self.otaPhase.isRunning else { return }
-                await self.connectInternal(device: device, bleTimeoutSeconds: 8.0)
-                if self.connectionState == .connected { return }
-            }
-            // Keep CoreBluetooth hardware peripheral reconnect + service-UUID background scan armed across suspension
-            // without leaving connectionState stuck in .connecting (so UI & discovery stay responsive).
-            while !Task.isCancelled {
-                guard let self, !self.userExplicitDisconnect, !self.otaPhase.isRunning else {
+                guard !Task.isCancelled,
+                      self.autoReconnectLastDevice,
+                      !self.userExplicitDisconnect,
+                      self.isAdapterAvailable,
+                      !self.otaPhase.isRunning else {
                     return
                 }
-                if self.connectionState == .connected { return }
+                if !isSimulatedSessionNow() || self.discoveredBleDevices.contains(where: { $0.id == device.id }) {
+                    await self.connectInternal(device: device, bleTimeoutSeconds: 8.0, isAutoReconnect: true)
+                    if self.connectionState == .connected && !isSimulatedSessionNow() { return }
+                }
+            }
+            // Keep CoreBluetooth hardware peripheral reconnect + background scan armed across suspension
+            // without leaving connectionState stuck in .connecting (so UI & discovery stay responsive).
+            while !Task.isCancelled {
+                guard let self,
+                      self.autoReconnectLastDevice,
+                      !self.userExplicitDisconnect,
+                      self.isAdapterAvailable,
+                      !self.otaPhase.isRunning else {
+                    return
+                }
+                if self.connectionState == .connected && !isSimulatedSessionNow() { return }
+                self.bleTransport.retrieveKnownAndConnectedPeripherals(
+                    savedDeviceId: device.id,
+                    savedDisplayName: device.name,
+                    savedFlavor: device.firmwareFlavor
+                )
                 self.bleTransport.startScanning(backgroundPhonOnly: device.firmwareFlavor == .phon)
                 switch await self.bleTransport.awaitPeripheralWake(id: device.id) {
                 case .ready:
-                    guard !Task.isCancelled, !self.userExplicitDisconnect, !self.otaPhase.isRunning else { return }
-                    if self.connectionState == .connected { return }
-                    await self.connectInternal(device: device, bleTimeoutSeconds: 10.0)
-                    if self.connectionState == .connected { return }
+                    guard !Task.isCancelled,
+                          self.autoReconnectLastDevice,
+                          !self.userExplicitDisconnect,
+                          self.isAdapterAvailable,
+                          !self.otaPhase.isRunning else {
+                        return
+                    }
+                    if self.connectionState == .connected && !isSimulatedSessionNow() { return }
+                    await self.connectInternal(device: device, bleTimeoutSeconds: 10.0, isAutoReconnect: true)
+                    if self.connectionState == .connected && !isSimulatedSessionNow() { return }
                 case .transientFailure:
                     break
                 case .unavailable:
-                    return
+                    if !self.isAdapterAvailable {
+                        return
+                    }
                 }
-                if Task.isCancelled || self.userExplicitDisconnect || self.connectionState == .connected {
+                if Task.isCancelled
+                    || !self.autoReconnectLastDevice
+                    || self.userExplicitDisconnect
+                    || !self.isAdapterAvailable
+                    || (self.connectionState == .connected && !isSimulatedSessionNow()) {
                     return
                 }
                 try? await Task.sleep(for: .milliseconds(3000))

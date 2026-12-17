@@ -2335,6 +2335,103 @@ struct OpenHaylouKitTests {
         #expect(persistedDict[crashSlot0.resolvedCrashFingerprint] == nil)
     }
 
+    @Test("RCSP OTA 0x8E flash-layout vs stall diagnostics are preserved and adapter-off / auto-reconnect persistence work cleanly")
+    @MainActor
+    func ota0x8EDiagnosticsAndAutoReconnectPersistence() async throws {
+        // 1. 0x8E flash-layout vs mid-transfer RFCOMM stall diagnostics preserved cleanly
+        let layoutMsg = OpenHaylouDeviceStore.friendlyOtaFailureReason(
+            code: Int32(PHON_ERR_OTA_VERIFICATION.rawValue),
+            detail: "Incompatible stock flash/bank layout (0x8E REMOTE_FILE_NOT_MATCH after 3 header reads; verify stock S40 v1.0.3.0)"
+        )
+        #expect(layoutMsg.contains("0x8E"))
+        #expect(layoutMsg.contains("flash/bank layout"))
+
+        let stallMsg = OpenHaylouDeviceStore.friendlyOtaFailureReason(
+            code: Int32(PHON_ERR_OTA_VERIFICATION.rawValue),
+            detail: "Transfer aborted by headphones (0x8E after 120 blocks, 61440 bytes; RFCOMM read timeout or flash mismatch)"
+        )
+        #expect(stallMsg.contains("0x8E"))
+        #expect(stallMsg.contains("RFCOMM read timeout"))
+
+        // 2. CPhonCoreClient.setAdapterAvailable(false/true) runs cleanly on simulated sessions
+        let core = CPhonCoreClient()
+        _ = try await core.connectSimulatedPhon()
+        core.setAdapterAvailable(false)
+        core.setAdapterAvailable(true)
+        await core.disconnect()
+        _ = try await core.connectSimulatedS40()
+        core.setAdapterAvailable(false)
+        core.setAdapterAvailable(true)
+        await core.disconnect()
+
+        // 3. LastDeviceRecord Zero-PII & autoReconnectLastDevice defaults + explicit disconnect gating
+        let suiteName = "openhaylou_reconnect_test_\(UUID().uuidString)"
+        let appDefaults = UserDefaults(suiteName: suiteName)!
+        defer { appDefaults.removePersistentDomain(forName: suiteName) }
+
+        let bleStockDevice = DiscoveredHaylouDevice(
+            id: "550E8400-E29B-41D4-A716-446655440000",
+            name: "Haylou S40",
+            pid: 0x22,
+            modelId: 18,
+            modelName: "Haylou S40",
+            formFactor: .headset,
+            transportKind: .coreBluetooth,
+            firmwareFlavor: .stockHaylou
+        )
+        let eaStockDevice = DiscoveredHaylouDevice(
+            id: "ea-12345",
+            name: "Haylou S40",
+            pid: 0x22,
+            modelId: 18,
+            modelName: "Haylou S40",
+            formFactor: .headset,
+            transportKind: .externalAccessory,
+            firmwareFlavor: .stockHaylou
+        )
+        #expect(OpenHaylouDeviceStore.stableDeviceId(for: bleStockDevice) == bleStockDevice.id)
+        let eaStable = OpenHaylouDeviceStore.stableDeviceId(for: eaStockDevice)
+        #expect(eaStable.hasPrefix("ea-hash-"))
+        #expect(eaStable == OpenHaylouDeviceStore.stableDeviceId(for: eaStockDevice))
+
+        let savedRecord = LastDeviceRecord(
+            stableId: bleStockDevice.id,
+            displayName: "Haylou S40",
+            firmwareFlavor: .stockHaylou,
+            transportKind: .coreBluetooth
+        )
+        appDefaults.set(try JSONEncoder().encode(savedRecord), forKey: OpenHaylouDeviceStore.lastDeviceRecordKey)
+
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("openhaylou-ios-reconnect-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let store = OpenHaylouDeviceStore(
+            coreClient: CPhonCoreClient(),
+            presetStore: CustomPresetStore(storageURL: tempDir.appendingPathComponent("presets.json")),
+            proEqDefaults: appDefaults,
+            appDefaults: appDefaults
+        )
+        #expect(store.autoReconnectLastDevice == true)
+        #expect(store.lastDeviceRecord == savedRecord)
+        #expect(store.isAwaitingBleAutoReconnect == true)
+
+        // Toggling autoReconnectLastDevice persists to UserDefaults and pauses awaiting state
+        store.autoReconnectLastDevice = false
+        #expect(appDefaults.object(forKey: OpenHaylouDeviceStore.autoReconnectLastDeviceKey) as? Bool == false)
+        #expect(store.isAwaitingBleAutoReconnect == false)
+        store.autoReconnectLastDevice = true
+        #expect(store.isAwaitingBleAutoReconnect == true)
+
+        // Explicit disconnect pauses auto-reconnect even if refreshDiscovery() runs afterwards
+        await store.disconnect()
+        store.refreshDiscovery()
+        #expect(store.isAwaitingBleAutoReconnect == false)
+
+        // Render ConnectionSheetView with Liquid Glass toggle
+        _ = ConnectionSheetView(store: store)
+    }
+
     private static func makeTestWav48kStereo(taps: Int) -> Data {
         let channels: UInt16 = 2
         let sampleRate: UInt32 = 48_000
